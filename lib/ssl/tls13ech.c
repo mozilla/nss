@@ -196,9 +196,13 @@ tls13_DecodeEchConfigContents(const sslReadBuffer *rawConfig,
     }
     contents.kemId = tmpn;
 
-    /* HpkePublicKey public_key */
+    /* HpkePublicKey public_key<1..2^16-1> */
     rv = sslRead_ReadVariable(&configReader, 2, &tmpBuf);
     if (rv != SECSuccess) {
+        goto loser;
+    }
+    if (tmpBuf.len == 0) {
+        PORT_SetError(SSL_ERROR_RX_MALFORMED_ECH_CONFIG);
         goto loser;
     }
     rv = SECITEM_MakeItem(NULL, &contents.publicKey, (PRUint8 *)tmpBuf.buf, tmpBuf.len);

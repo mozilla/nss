@@ -2544,6 +2544,22 @@ ssl_InsertRecordHeader(const sslSocket *ss, ssl3CipherSpec *cwSpec,
     return SECSuccess;
 }
 
+/* Application data is only ever written under 0-RTT or application traffic
+ * keys. Epoch 0 carries no protection at all and, in TLS 1.3, epoch 2 carries
+ * handshake keys. The read side enforces the same rule. */
+static PRBool
+ssl_SpecAllowsApplicationData(const ssl3CipherSpec *spec)
+{
+    if (spec->epoch == TrafficKeyClearText) {
+        return PR_FALSE;
+    }
+    if (spec->version >= SSL_LIBRARY_VERSION_TLS_1_3 &&
+        spec->epoch == TrafficKeyHandshake) {
+        return PR_FALSE;
+    }
+    return PR_TRUE;
+}
+
 SECStatus
 ssl_ProtectRecord(sslSocket *ss, ssl3CipherSpec *cwSpec, SSLContentType ct,
                   const PRUint8 *pIn, PRUint32 contentLen, sslBuffer *wrBuf)
@@ -2560,6 +2576,12 @@ ssl_ProtectRecord(sslSocket *ss, ssl3CipherSpec *cwSpec, SSLContentType ct,
         SSL_TRC(3, ("%d: SSL[-]: write sequence number at limit 0x%0llx",
                     SSL_GETPID(), cwSpec->nextSeqNum));
         PORT_SetError(SSL_ERROR_TOO_MANY_RECORDS);
+        return SECFailure;
+    }
+
+    if (ct == ssl_ct_application_data &&
+        !ssl_SpecAllowsApplicationData(cwSpec)) {
+        PORT_SetError(SSL_ERROR_HANDSHAKE_NOT_COMPLETED);
         return SECFailure;
     }
 
@@ -2717,9 +2739,16 @@ ssl3_SendRecord(sslSocket *ss,
 
     if (ss->recordWriteCallback) {
         PRUint16 epoch;
+        PRBool allowed;
         ssl_GetSpecReadLock(ss);
         epoch = ss->ssl3.cwSpec->epoch;
+        allowed = ct != ssl_ct_application_data ||
+                  ssl_SpecAllowsApplicationData(ss->ssl3.cwSpec);
         ssl_ReleaseSpecReadLock(ss);
+        if (!allowed) {
+            PORT_SetError(SSL_ERROR_HANDSHAKE_NOT_COMPLETED);
+            return -1;
+        }
         rv = ss->recordWriteCallback(ss->fd, epoch, ct, pIn, nIn,
                                      ss->recordWriteCallbackArg);
         if (rv != SECSuccess) {
