@@ -927,7 +927,11 @@ ssl_policy_pkix_ocsp()
 
   OCSP_DIR=../pkix_ocsp
   OCSP_PORT=`expr ${PORT} + 10`
-  OCSP_URL="http://${HOSTADDR}:${OCSP_PORT}/ocsp"
+  # Use a literal loopback address so that neither vfyserv nor the OCSP
+  # client has to resolve a hostname; localhost.localdomain does not resolve
+  # on the Windows workers.
+  OCSP_HOST=127.0.0.1
+  OCSP_URL="http://${OCSP_HOST}:${OCSP_PORT}/ocsp"
   OCSP_HTTPPID=${OCSP_DIR}/httpserv.pid
   OCSP_CU_DATA=${OCSP_DIR}/cu_data
   OCSP_OUT=${OCSP_DIR}/vfyserv.out
@@ -975,11 +979,11 @@ n
       -f ${R_PWFILE} -i ${OCSP_DIR}/int.der || RET=1
 
   ${BINDIR}/certutil -R -d ${OCSP_DIR}/server \
-      -s "CN=${HOSTADDR}, O=BOGUS NSS, C=US" -k ec -q nistp256 \
+      -s "CN=${OCSP_HOST}, O=BOGUS NSS, C=US" -k ec -q nistp256 \
       -f ${R_PWFILE} -z ${R_NOISE_FILE} -o ${OCSP_DIR}/server.req || RET=1
   echo "${CU_AIA_EXT}" > ${OCSP_CU_DATA}
   ${BINDIR}/certutil -C -d ${OCSP_DIR}/ca -c OcspInt -Z SHA256 -v 60 -m 3 \
-      --extAIA -8 "${HOSTADDR}" -f ${R_PWFILE} -i ${OCSP_DIR}/server.req \
+      --extAIA --extSAN "ip:${OCSP_HOST}" -f ${R_PWFILE} -i ${OCSP_DIR}/server.req \
       -o ${OCSP_DIR}/server.der < ${OCSP_CU_DATA} > /dev/null || RET=1
   ${BINDIR}/certutil -A -d ${OCSP_DIR}/server -n OcspRoot -t "C,," \
       -f ${R_PWFILE} -i ${OCSP_DIR}/root.der || RET=1
@@ -1011,11 +1015,11 @@ n
       -A OcspInt -C ${OCSP_DIR}/OcspInt.crl -O all -d ${OCSP_DIR}/ca \
       -f ${R_PWFILE} -i ${OCSP_HTTPPID} &
   SHELL_OCSP_HTTPPID=$!
-  echo "tstclnt -4 -p ${OCSP_PORT} -h ${HOSTADDR} -q"
-  ${BINDIR}/tstclnt -4 -p ${OCSP_PORT} -h ${HOSTADDR} -q
+  echo "tstclnt -4 -p ${OCSP_PORT} -h ${OCSP_HOST} -q"
+  ${BINDIR}/tstclnt -4 -p ${OCSP_PORT} -h ${OCSP_HOST} -q
   if [ $? -ne 0 ]; then
       sleep 5
-      ${BINDIR}/tstclnt -4 -p ${OCSP_PORT} -h ${HOSTADDR} -q ||
+      ${BINDIR}/tstclnt -4 -p ${OCSP_PORT} -h ${OCSP_HOST} -q ||
           html_failed "${testname}: waiting for httpserv"
   fi
 
@@ -1028,9 +1032,9 @@ n
 
   setup_policy "disallow=sha1" ${OCSP_DIR}/client
   RET_EXP=0
-  echo "vfyserv -o -p ${PORT} -d ${OCSP_DIR}/client ${HOSTADDR}"
+  echo "vfyserv -o -p ${PORT} -d ${OCSP_DIR}/client ${OCSP_HOST}"
   ${PROFTOOL} ${BINDIR}/vfyserv -o -p ${PORT} -d ${OCSP_DIR}/client \
-      ${HOSTADDR} > ${OCSP_OUT} 2>&1
+      ${OCSP_HOST} > ${OCSP_OUT} 2>&1
   cat ${OCSP_OUT}
   grep "Handshake Complete" ${OCSP_OUT} > /dev/null
   RET=$?
