@@ -766,7 +766,9 @@ tls13_ServerHandlePreSharedKeyXtn(const sslSocket *ss, TLSExtensionData *xtnData
         }
 
         if (!numBinders) {
-            xtnData->msg.pskBinder = binder;
+            xtnData->msg.pskBinder.type = binder.type;
+            xtnData->msg.pskBinder.data = binder.data;
+            xtnData->msg.pskBinder.len = binder.len;
         }
         ++numBinders;
     }
