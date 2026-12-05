@@ -242,7 +242,7 @@ VS_TOOLCHAIN_ARTIFACT = "project/gecko/vs/vs.tar.zst"
 # The clang-cl that Firefox's Windows builds use, runnable on an x64 Windows
 # host; it unpacks to clang/bin. Bump the index when gecko moves to a newer
 # clang.
-CLANG_TOOLCHAIN_INDEX = "gecko.cache.level-3.toolchains.v3.win64-clang-22.latest"
+CLANG_TOOLCHAIN_INDEX = "gecko.cache.level-3.toolchains.v3.win64-clang-23.latest"
 CLANG_TOOLCHAIN_ARTIFACT = "public/build/clang.tar.zst"
 
 
