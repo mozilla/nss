@@ -1,0 +1,45 @@
+name: CodSpeed
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  # Lets CodSpeed trigger runs on past commits to build a performance history.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC authentication with CodSpeed
+
+jobs:
+  benchmarks:
+    name: Run benchmarks
+    runs-on: ubuntu-latest
+    env:
+      DIST: ${{ github.workspace }}/dist
+    steps:
+      - name: Checkout NSS
+        uses: actions/checkout@v4
+        with:
+          path: nss
+
+      - name: Clone NSPR
+        run: nss/automation/taskcluster/scripts/clone_nspr.sh nspr
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev
+
+      - name: Build NSS and the benchmarks
+        run: |
+          . nss/automation/taskcluster/scripts/install_gyp.sh
+          install_gyp "$RUNNER_TEMP/gyp-env" ninja cmake
+          nss/bench/bench.sh build simulation
+
+      - name: Run the benchmarks
+        uses: CodSpeedHQ/action@v5
+        with:
+          mode: simulation
+          run: nss/bench/bench.sh run
