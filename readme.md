@@ -1,5 +1,7 @@
 # Network Security Services
 
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/mozilla/nss?utm_source=badge)
+
 Network Security Services (NSS) is a set of libraries designed to support
 cross-platform development of security-enabled client and server
 applications. NSS supports TLS 1.2, TLS 1.3, PKCS #5, PKCS#7,
@@ -123,6 +125,18 @@ following tests are available:
 To make tests run faster it's recommended to set `NSS_CYCLES=standard` to run
 only the standard cycle.
 
+## Benchmarks
+
+`bench/` holds benchmarks of the cryptographic primitives and of TLS 1.3
+handshakes and record transfer. GitHub Actions runs them with
+[CodSpeed](https://codspeed.io/) on every push to `master`, which tracks their
+performance over time. To build and run them locally:
+
+    ./mach bench build
+    ./mach bench run
+
+See [bench/README.md](bench/README.md) for details.
+
 ## Releases
 
 NSS releases can be found at [Mozilla's download
@@ -154,6 +168,8 @@ The nss directory contains the following important subdirectories:
 - `test` and `gtests` contain the NSS test suite. While `test` contains shell
   scripts to drive test programs in `cmd`, `gtests` holds a set of
   [gtests](https://github.com/google/googletest).
+
+- `bench` contains the benchmarks.
 
 A more comprehensible overview of the NSS folder structure and API guidelines
 can be found

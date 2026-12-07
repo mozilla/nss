@@ -272,6 +272,15 @@ class buildAction(argparse.Action):
         subprocess.check_call(build_sh(values))
 
 
+class benchAction(argparse.Action):
+
+    def __call__(self, parser, args, values, option_string=None):
+        env = dict(os.environ, DIST=dist_dir())
+        subprocess.check_call(
+            [os.path.join(cwd, "bench", "bench.sh")] + values, env=env
+        )
+
+
 class testAction(argparse.Action):
 
     def __call__(self, parser, args, values, option_string=None):
@@ -1574,6 +1583,15 @@ def parse_arguments():
     )
     parser_build.add_argument(
         "build_args", nargs="*", help="build arguments", action=buildAction
+    )
+
+    parser_bench = subparsers.add_parser(
+        "bench",
+        help="Build or run the benchmarks in bench/: 'bench build [mode]' or "
+        + "'bench run [args]'. See bench/README.md.",
+    )
+    parser_bench.add_argument(
+        "bench_args", nargs="*", help="bench.sh arguments", action=benchAction
     )
 
     parser_cf = subparsers.add_parser(
