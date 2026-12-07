@@ -9940,6 +9940,9 @@ cipher_found:
             ss->sec.originalKeaGroup = ssl_LookupNamedGroup(sid->keaGroup);
             ss->sec.signatureScheme = sid->sigScheme;
 
+            if (ss->sec.localCert) {
+                CERT_DestroyCertificate(ss->sec.localCert);
+            }
             ss->sec.localCert =
                 CERT_DupCertificate(ss->sec.serverCert->serverCert);
 
