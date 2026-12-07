@@ -13996,7 +13996,8 @@ ssl3_HandleRecord(sslSocket *ss, SSL3Ciphertext *cText)
          * Additionaly, this is used to silently drop DTLS encryption/record
          * errors/alerts using the error handling below as suggested in the
          * DTLS specification [RFC6347, Section 4.1.2.7]. */
-        if (spec->cipherDef->cipher == cipher_null && cText->buf->len == 0) {
+        if (spec->cipherDef->cipher == cipher_null &&
+            spec->macDef->mac == ssl_mac_null && cText->buf->len == 0) {
             /* Handle a zero-length unprotected record
              * In this case, we treat it as a no-op and let later functions decide
              * whether to ignore or alert accordingly. */
