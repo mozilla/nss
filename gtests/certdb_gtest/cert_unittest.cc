@@ -4,6 +4,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include <vector>
+
 #include "gtest/gtest.h"
 
 #include "cert.h"
@@ -133,5 +135,36 @@ TEST_F(CertTest, CertTrust) {
   EXPECT_EQ(trust.sslFlags, derTrust.sslFlags);
   EXPECT_EQ(trust.emailFlags, derTrust.emailFlags);
   EXPECT_EQ(trust.objectSigningFlags, derTrust.objectSigningFlags);
+}
+
+TEST_F(CertTest, ChangeTempCertTrust) {
+  // Use a different serial number from the certificate CertTrust imports.
+  std::vector<unsigned char> der(certDER, certDER + sizeof(certDER));
+  der[34] ^= 0x01;
+  SECItem certDERItem = {siBuffer, der.data(),
+                         static_cast<unsigned int>(der.size())};
+  ScopedCERTCertificate cert(CERT_NewTempCertificate(
+      CERT_GetDefaultCertDB(), &certDERItem, nullptr, false, true));
+  ASSERT_TRUE(cert);
+
+  const CERTCertTrust kNone = {0, 0, 0};
+  const CERTCertTrust kTrustedCA = {CERTDB_TRUSTED_CA | CERTDB_VALID_CA, 0, 0};
+  const CERTCertTrust kDistrusted = {CERTDB_TERMINAL_RECORD, 0, 0};
+  for (const auto& expected : {kTrustedCA, kNone, kDistrusted, kNone, kNone}) {
+    CERTCertTrust trust = expected;
+    ASSERT_EQ(SECSuccess, CERT_ChangeCertTrust(nullptr, cert.get(), &trust));
+
+    CERTCertTrust current = {~0U, ~0U, ~0U};
+    ASSERT_EQ(SECSuccess, CERT_GetCertTrust(cert.get(), &current));
+    EXPECT_EQ(expected.sslFlags, current.sslFlags);
+    EXPECT_EQ(expected.emailFlags, current.emailFlags);
+    EXPECT_EQ(expected.objectSigningFlags, current.objectSigningFlags);
+
+    ScopedCERTCertificate found(
+        CERT_FindCertByDERCert(CERT_GetDefaultCertDB(), &certDERItem));
+    ASSERT_TRUE(found);
+    ASSERT_EQ(SECSuccess, CERT_GetCertTrust(found.get(), &current));
+    EXPECT_EQ(expected.sslFlags, current.sslFlags);
+  }
 }
 }  // namespace nss_test
