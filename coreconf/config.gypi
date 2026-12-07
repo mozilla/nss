@@ -270,7 +270,8 @@
     'target_conditions': [
       # If we want to properly export a static library, and copy it to lib,
       # we need to mark it as a 'standalone_static_library'. Otherwise,
-      # the relative paths in the thin archive will break linking.
+      # the relative paths in the thin archive will break linking, and Rust
+      # can't bundle a thin archive into an rlib.
       [ '_type=="shared_library"', {
         'product_dir': '<(nss_dist_obj_dir)/lib'
       }, '_type=="executable"', {

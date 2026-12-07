@@ -432,6 +432,13 @@ generate_pkg_config()
                "${dump_params[@]}" "$cwd/nss.gyp" &&
            static_libs_flags=$(${python:-python3} "$cwd/coreconf/static_libs.py" \
                "$target_dir/dump.json" "$obj_dir/lib"); then
+            # The archives refer to one another in cycles, which GNU ld can't
+            # resolve in a single pass. Group them, as gyp does when it links
+            # NSS's own executables; ld64 and link.exe don't need this.
+            case "${target_os:-$platform}" in
+                Linux|FreeBSD|NetBSD|OpenBSD|DragonFly)
+                    static_libs_flags="-Wl,--start-group $static_libs_flags -Wl,--end-group" ;;
+            esac
             sed -e "s|%prefix%|$obj_dir|g" \
                 -e "s|%exec_prefix%|\${prefix}|g" \
                 -e "s|%libdir%|\${exec_prefix}/lib|g" \
