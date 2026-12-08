@@ -631,6 +631,7 @@ TEST_P(TlsConnectGenericResumption, ResumeClientIncompatibleCipher) {
   Connect();
   CheckKeys();
   EXPECT_EQ(0U, ticket_capture->extension().len());
+  CheckResumptionOutcome(ssl_resumption_dropped_no_cipher);
 }
 
 // Test that we don't resume when we can't negotiate the same cipher.
@@ -647,6 +648,7 @@ TEST_P(TlsConnectGenericResumption, ResumeServerIncompatibleCipher) {
   server_->EnableSingleCipher(ChooseIncompatibleCipher(version_));
   Connect();
   CheckKeys();
+  CheckResumptionOutcome(ssl_resumption_declined);
 }
 
 // Test that the client doesn't tolerate the server picking a different cipher
@@ -1079,6 +1081,7 @@ TEST_F(TlsConnectTest, TestTls13ResumptionDowngrade) {
   server_->SetVersionRange(SSL_LIBRARY_VERSION_TLS_1_2,
                            SSL_LIBRARY_VERSION_TLS_1_2);
   Connect();
+  CheckResumptionOutcome(ssl_resumption_version_downgrade);
 
   // Renegotiate to ensure we don't carryover any state
   // from the 1.3 resumption attempt.
@@ -1368,6 +1371,13 @@ TEST_P(TlsConnectGenericResumptionToken, RefuseLongWrappedMasterSecret) {
             SSL_SetResumptionToken(client_->ssl_fd(), crafted.data(),
                                    static_cast<unsigned int>(crafted.size())));
   EXPECT_EQ(SSL_ERROR_BAD_RESUMPTION_TOKEN_ERROR, PORT_GetError());
+
+  SSLResumptionTokenStatus status = ssl_resumption_token_usable;
+  ASSERT_EQ(SECFailure,
+            SSL_SetResumptionTokenWithStatus(
+                client_->ssl_fd(), crafted.data(),
+                static_cast<unsigned int>(crafted.size()), &status));
+  EXPECT_EQ(ssl_resumption_token_malformed, status);
 }
 
 TEST_P(TlsConnectGenericResumptionToken, RefuseExpiredTicketClient) {
@@ -1391,6 +1401,14 @@ TEST_P(TlsConnectGenericResumptionToken, RefuseExpiredTicketClient) {
                                    client_->GetResumptionToken().data(),
                                    client_->GetResumptionToken().size()));
   EXPECT_EQ(SSL_ERROR_BAD_RESUMPTION_TOKEN_ERROR, PORT_GetError());
+
+  SSLResumptionTokenStatus status = ssl_resumption_token_usable;
+  ASSERT_EQ(SECFailure,
+            SSL_SetResumptionTokenWithStatus(
+                client_->ssl_fd(), client_->GetResumptionToken().data(),
+                static_cast<unsigned int>(client_->GetResumptionToken().size()),
+                &status));
+  EXPECT_EQ(ssl_resumption_token_ticket_expired, status);
 }
 
 TEST_P(TlsConnectGenericResumptionToken, RefuseExpiredTicketServer) {
@@ -1495,6 +1513,30 @@ TEST_P(TlsConnectResumptionTokenShape, ConnectResumeTokenFormat) {
 
   EXPECT_EQ(SSLResumptionTokenFeatureRawMS, token[1]);
   EXPECT_EQ(PR_TRUE, info.plaintextSecret);
+}
+
+// A token that is accepted at SSL_SetResumptionToken time can still age out
+// before the ClientHello is built.
+TEST_P(TlsConnectTls13ResumptionToken, TicketExpiresAfterBeingSet) {
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  Connect();
+  SendReceive();
+
+  SSLResumptionTokenInfo tokenInfo = {0};
+  ScopedSSLResumptionTokenInfo token(&tokenInfo);
+  client_->GetTokenInfo(token);
+  PRTime expiration = token->expirationTime;
+
+  Reset();
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  ExpectResumption(RESUME_NONE);
+
+  StartConnect();
+  ASSERT_TRUE(client_->MaybeSetResumptionToken());
+  AdvanceTime(expiration - now());
+  Handshake();
+  CheckConnected();
+  CheckResumptionOutcome(ssl_resumption_dropped_expired);
 }
 
 TEST_P(TlsConnectTls13ResumptionToken, ConnectResumeGetInfoZeroRtt) {

@@ -1213,6 +1213,8 @@ struct sslSocketStr {
      */
     /* True when the current session is a stateless resume. */
     PRBool statelessResume;
+    /* Client: what became of the session ticket on this connection. */
+    SSLResumptionOutcome resumptionOutcome;
     /* Like ss->ssl3.hs, this is handshake state: it is written by the
      * extension handlers and senders, and is protected by
      * ssl3HandshakeLock. */
@@ -1907,8 +1909,10 @@ void ssl_Trace(const char *format, ...);
 void ssl_CacheExternalToken(sslSocket *ss);
 SECStatus ssl_DecodeResumptionToken(sslSocket *ss, sslSessionID *sid,
                                     const PRUint8 *encodedTicket,
-                                    PRUint32 encodedTicketLen);
-PRBool ssl_IsResumptionTokenUsable(sslSocket *ss, sslSessionID *sid);
+                                    PRUint32 encodedTicketLen,
+                                    SSLResumptionTokenStatus *status);
+PRBool ssl_IsResumptionTokenUsable(sslSocket *ss, sslSessionID *sid,
+                                   SSLResumptionTokenStatus *status);
 
 /* unwrap helper function to handle the case where the wrapKey doesn't wind
  *  * up in the correct token for the master secret */
@@ -1928,6 +1932,11 @@ SECStatus SSLExp_SetResumptionTokenCallback(PRFileDesc *fd,
                                             void *ctx);
 SECStatus SSLExp_SetResumptionToken(PRFileDesc *fd, const PRUint8 *token,
                                     unsigned int len);
+SECStatus SSLExp_SetResumptionTokenWithStatus(PRFileDesc *fd, const PRUint8 *token,
+                                              unsigned int len,
+                                              SSLResumptionTokenStatus *status);
+SECStatus SSLExp_GetResumptionOutcome(PRFileDesc *fd,
+                                      SSLResumptionOutcome *outcome);
 SECStatus SSLExp_EnablePlaintextResumptionExport(PRFileDesc *fd, PRBool enabled);
 
 SECStatus SSLExp_GetResumptionTokenInfo(const PRUint8 *tokenData, unsigned int tokenLen,

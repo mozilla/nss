@@ -5695,6 +5695,10 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
         sid = NULL;
     }
 
+    if (!sid) {
+        ss->resumptionOutcome = ssl_resumption_not_offered;
+    }
+
     /* We can't resume based on a different token. If the sid exists,
      * make sure the token that holds the master secret still exists ...
      * If we previously did client-auth, make sure that the token that holds
@@ -5706,6 +5710,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
         if (sid->version >= SSL_LIBRARY_VERSION_TLS_1_3) {
             if (!tls13_ResumptionCompatible(ss, sid->u.ssl3.cipherSuite)) {
                 sidOK = PR_FALSE;
+                ss->resumptionOutcome = ssl_resumption_dropped_no_cipher;
             }
         } else {
             /* Check that the cipher suite we need is enabled. */
@@ -5715,6 +5720,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
             SSLVersionRange vrange = { sid->version, sid->version };
             if (!suite || !ssl3_config_match(suite, ss->ssl3.policy, &vrange, ss)) {
                 sidOK = PR_FALSE;
+                ss->resumptionOutcome = ssl_resumption_dropped_no_cipher;
             }
 
             /* Check that no (valid) ECHConfigs are setup in combination with a
@@ -5723,6 +5729,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
                 /* If there are ECH configs, the client must not resume but
                  * offer ECH. */
                 sidOK = PR_FALSE;
+                ss->resumptionOutcome = ssl_resumption_dropped_ech;
             }
         }
 
@@ -5735,6 +5742,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
             }
             if (slot == NULL) {
                 sidOK = PR_FALSE;
+                ss->resumptionOutcome = ssl_resumption_dropped_no_secret;
             } else {
                 PK11SymKey *wrapKey = NULL;
                 if (!PK11_IsPresent(slot) ||
@@ -5744,6 +5752,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
                                                 sid->u.ssl3.masterWrapSeries,
                                                 ss->pkcs11PinArg)) == NULL)) {
                     sidOK = PR_FALSE;
+                    ss->resumptionOutcome = ssl_resumption_dropped_no_secret;
                 }
                 if (wrapKey)
                     PK11_FreeSymKey(wrapKey);
@@ -5757,6 +5766,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
         */
         if (sidOK && !ssl3_ClientAuthTokenPresent(sid)) {
             sidOK = PR_FALSE;
+            ss->resumptionOutcome = ssl_resumption_dropped_no_client_auth;
         }
 
         if (sidOK) {
@@ -5781,6 +5791,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
                     version = ss->clientHelloVersion;
                 } else {
                     sidOK = PR_FALSE;
+                    ss->resumptionOutcome = ssl_resumption_dropped_no_version;
                 }
             } else {
                 /*
@@ -5792,6 +5803,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
                 if (sid->version < ss->vrange.min ||
                     sid->version > ss->vrange.max) {
                     sidOK = PR_FALSE;
+                    ss->resumptionOutcome = ssl_resumption_dropped_no_version;
                 }
             }
         }
@@ -5806,6 +5818,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
 
     if (sid) {
         requestingResume = PR_TRUE;
+        ss->resumptionOutcome = ssl_resumption_offered;
         SSL_AtomicIncrementLong(&ssl3stats.sch_sid_cache_hits);
 
         PRINT_BUF(4, (ss, "client, found session-id:", sid->u.ssl3.sessionID,
@@ -7720,6 +7733,7 @@ ssl3_HandleServerHelloPart2(sslSocket *ss, const SECItem *sidBytes,
             }
 
             /* Got a Match */
+            ss->resumptionOutcome = ssl_resumption_accepted;
             SSL_AtomicIncrementLong(&ssl3stats.hsh_sid_cache_hits);
 
             /* If we sent a session ticket, then this is a stateless resume. */
@@ -7755,6 +7769,12 @@ ssl3_HandleServerHelloPart2(sslSocket *ss, const SECItem *sidBytes,
         SSL_AtomicIncrementLong(&ssl3stats.hsh_sid_cache_not_ok);
     else
         SSL_AtomicIncrementLong(&ssl3stats.hsh_sid_cache_misses);
+
+    if (ss->resumptionOutcome == ssl_resumption_offered) {
+        ss->resumptionOutcome = ss->statelessResume
+                                    ? ssl_resumption_version_downgrade
+                                    : ssl_resumption_declined;
+    }
 
     /* We tried to resume a 1.3 session but the server negotiated 1.2. */
     if (ss->statelessResume) {
@@ -14236,6 +14256,7 @@ ssl3_InitState(sslSocket *ss)
                 sizeof(ss->ssl3.hs.newSessionTicket));
 
     ss->ssl3.hs.zeroRttState = ssl_0rtt_none;
+    ss->resumptionOutcome = ssl_resumption_outcome_unknown;
 
     ss->ssl3.hs.dtlsReceivedHVR = PR_FALSE;
     return SECSuccess;

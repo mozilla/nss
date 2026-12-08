@@ -704,6 +704,8 @@ tls13_SetupClientHello(sslSocket *ss, sslClientHelloType chType)
 
         if (ssl_TicketTimeValid(ss, session_ticket)) {
             ss->statelessResume = PR_TRUE;
+        } else {
+            ss->resumptionOutcome = ssl_resumption_dropped_expired;
         }
 
         if (ss->statelessResume) {
@@ -3701,12 +3703,19 @@ tls13_HandleServerHelloPart2(sslSocket *ss, const PRUint8 *savedMsg, PRUint32 sa
                 }
             }
 
+            ss->resumptionOutcome = ssl_resumption_accepted;
             SSL_AtomicIncrementLong(&ssl3stats->hsh_sid_cache_hits);
             SSL_AtomicIncrementLong(&ssl3stats->hsh_sid_stateless_resumes);
         } else {
             ss->sec.authType = ssl_auth_psk;
         }
     } else {
+        if (ss->resumptionOutcome == ssl_resumption_offered) {
+            ss->resumptionOutcome =
+                ssl3_ExtensionAdvertised(ss, ssl_tls13_pre_shared_key_xtn)
+                    ? ssl_resumption_declined
+                    : ssl_resumption_dropped_on_hrr;
+        }
         if (ss->statelessResume &&
             ssl3_ExtensionAdvertised(ss, ssl_tls13_pre_shared_key_xtn)) {
             SSL_AtomicIncrementLong(&ssl3stats->hsh_sid_cache_misses);
