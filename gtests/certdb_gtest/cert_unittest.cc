@@ -135,6 +135,47 @@ TEST_F(CertTest, CertTrust) {
   EXPECT_EQ(trust.sslFlags, derTrust.sslFlags);
   EXPECT_EQ(trust.emailFlags, derTrust.emailFlags);
   EXPECT_EQ(trust.objectSigningFlags, derTrust.objectSigningFlags);
+
+  // Another encoding of the certificate (here, the last byte of the
+  // signature differs) has the same issuer and serial number but a different
+  // hash. Its trust should be empty.
+  std::vector<unsigned char> otherDER(certDER, certDER + sizeof(certDER));
+  otherDER.back() ^= 1;
+  SECItem otherDERItem = {siBuffer, otherDER.data(),
+                          static_cast<unsigned int>(otherDER.size())};
+  derTrust = {0, 0, 0};
+  result = CERT_GetDERCertTrust(&otherDERItem, &derTrust);
+  EXPECT_EQ(result, SECSuccess);
+  EXPECT_EQ(0U, derTrust.sslFlags);
+  EXPECT_EQ(0U, derTrust.emailFlags);
+  EXPECT_EQ(0U, derTrust.objectSigningFlags);
+
+  // Distrust the original certificate for TLS server auth and trust it for
+  // email.
+  cert.reset(CERT_FindCertByDERCert(CERT_GetDefaultCertDB(), &certDERItem));
+  ASSERT_TRUE(cert);
+  trust = {CERTDB_TERMINAL_RECORD,
+           CERTDB_NS_TRUSTED_CA | CERTDB_TRUSTED_CA | CERTDB_VALID_CA, 0};
+  result = CERT_ChangeCertTrust(nullptr, cert.get(), &trust);
+  EXPECT_EQ(SECSuccess, result);
+  cert = nullptr;
+
+  // Test that CERT_GetDERCertTrust returns the right trust again.
+  derTrust = {0, 0, 0};
+  result = CERT_GetDERCertTrust(&certDERItem, &derTrust);
+  EXPECT_EQ(result, SECSuccess);
+  EXPECT_EQ(trust.sslFlags, derTrust.sslFlags);
+  EXPECT_EQ(trust.emailFlags, derTrust.emailFlags);
+  EXPECT_EQ(trust.objectSigningFlags, derTrust.objectSigningFlags);
+
+  // The TLS server auth distrust applies to the other encoding as well.
+  // However, the other encoding should not be trusted for email.
+  derTrust = {0, 0, 0};
+  result = CERT_GetDERCertTrust(&otherDERItem, &derTrust);
+  EXPECT_EQ(result, SECSuccess);
+  EXPECT_EQ(trust.sslFlags, derTrust.sslFlags);
+  EXPECT_EQ(0U, derTrust.emailFlags);
+  EXPECT_EQ(0U, derTrust.objectSigningFlags);
 }
 
 TEST_F(CertTest, ChangeTempCertTrust) {
