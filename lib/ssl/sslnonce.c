@@ -365,6 +365,23 @@ ssl_LookupSID(PRTime now, const PRIPv6Addr *addr, PRUint16 port, const char *pee
     return sid;
 }
 
+/* RFC 9846, Section 4.6.1: "Clients MUST NOT use tickets for longer than
+ * 7 days after issuance, regardless of the ticket_lifetime, and MAY delete
+ * tickets earlier based on local policy." NSS caps it at ssl_ticket_lifetime
+ * (2 days).
+ * RFC 5077, Section 3.3 (TLS 1.2): "A value of zero is reserved to
+ * indicate that the lifetime of the ticket is unspecified." */
+static void
+ssl_SetTicketExpirationTime(sslSessionID *sid)
+{
+    PRUint32 hint = sid->u.ssl3.locked.sessionTicket.ticket_lifetime_hint;
+    if (hint) {
+        sid->expirationTime = sid->creationTime +
+                              (PRTime)PR_MIN(ssl_ticket_lifetime, hint) *
+                                  PR_USEC_PER_SEC;
+    }
+}
+
 /*
 ** Add an sid to the cache or return a previously cached entry to the cache.
 ** Although this is static, it is called via ss->sec.cache().
@@ -412,11 +429,7 @@ CacheSID(sslSessionID *sid, PRTime creationTime)
         sid->lastAccessTime = sid->creationTime = creationTime;
     }
     PORT_Assert(sid->expirationTime != 0);
-    if (!sid->expirationTime) {
-        sid->expirationTime = sid->creationTime + (PR_MIN(ssl_ticket_lifetime,
-                                                          sid->u.ssl3.locked.sessionTicket.ticket_lifetime_hint) *
-                                                   PR_USEC_PER_SEC);
-    }
+    ssl_SetTicketExpirationTime(sid);
 
     /*
      * Put sid into the cache.  Bump reference count to indicate that
@@ -834,7 +847,7 @@ ssl_IsResumptionTokenUsable(sslSocket *ss, sslSessionID *sid,
     NewSessionTicket *ticket = &sid->u.ssl3.locked.sessionTicket;
     if (ticket->ticket_lifetime_hint != 0) {
         endTime = ticket->received_timestamp +
-                  (PRTime)(ticket->ticket_lifetime_hint * PR_USEC_PER_SEC);
+                  (PRTime)ticket->ticket_lifetime_hint * PR_USEC_PER_SEC;
         if (endTime <= ssl_Time(ss)) {
             if (status) {
                 *status = ssl_resumption_token_ticket_expired;
@@ -1138,11 +1151,7 @@ ssl_CacheExternalToken(sslSocket *ss)
     if (!sid->creationTime) {
         sid->lastAccessTime = sid->creationTime = ssl_Time(ss);
     }
-    if (!sid->expirationTime) {
-        sid->expirationTime = sid->creationTime + (PR_MIN(ssl_ticket_lifetime,
-                                                          sid->u.ssl3.locked.sessionTicket.ticket_lifetime_hint) *
-                                                   PR_USEC_PER_SEC);
-    }
+    ssl_SetTicketExpirationTime(sid);
 
     sslBuffer encodedToken = SSL_BUFFER_EMPTY;
 
@@ -1237,7 +1246,7 @@ ssl_TicketTimeValid(const sslSocket *ss, const NewSessionTicket *ticket)
     }
 
     endTime = ticket->received_timestamp +
-              (PRTime)(ticket->ticket_lifetime_hint * PR_USEC_PER_SEC);
+              (PRTime)ticket->ticket_lifetime_hint * PR_USEC_PER_SEC;
     return endTime > ssl_Time(ss);
 }
 

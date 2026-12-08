@@ -309,6 +309,9 @@ class TlsConnectTls13ResumptionToken
   }
 
  protected:
+  void CheckTicketRefusedAfterExpiration(uint32_t serverLifetimeSecs,
+                                         uint32_t expectedLifetimeSecs);
+
   TokenShape shape_;
 };
 

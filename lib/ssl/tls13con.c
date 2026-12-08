@@ -6607,6 +6607,12 @@ tls13_HandleNewSessionTicket(sslSocket *ss, PRUint8 *b, PRUint32 length)
         ticket.max_early_data_size = ss->xtnData.max_early_data_size;
     }
 
+    /* RFC 9846, Section 4.6.1: "The value of zero indicates that the ticket
+     * should be discarded immediately." */
+    if (!ticket.ticket_lifetime_hint) {
+        return SECSuccess;
+    }
+
     if (!ss->opt.noCache) {
         PK11SymKey *secret;
 

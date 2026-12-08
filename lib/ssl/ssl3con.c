@@ -12835,7 +12835,7 @@ ssl3_FillInCachedSID(sslSocket *ss, sslSessionID *sid, PK11SymKey *secret)
     }
     sid->sigScheme = ss->sec.signatureScheme;
     sid->lastAccessTime = sid->creationTime = ssl_Time(ss);
-    sid->expirationTime = sid->creationTime + (ssl_ticket_lifetime * PR_USEC_PER_SEC);
+    sid->expirationTime = sid->creationTime + (PRTime)ssl_ticket_lifetime * PR_USEC_PER_SEC;
     if (sid->localCert) {
         CERT_DestroyCertificate(sid->localCert);
     }

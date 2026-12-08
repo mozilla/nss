@@ -1576,6 +1576,116 @@ TEST_P(TlsConnectTls13ResumptionToken, ConnectResumeGetInfoZeroRtt) {
   SendReceive();
 }
 
+class TicketLifetimeRewriter : public TlsHandshakeFilter {
+ public:
+  TicketLifetimeRewriter(const std::shared_ptr<TlsAgent>& a, uint32_t lifetime)
+      : TlsHandshakeFilter(a, {ssl_hs_new_session_ticket}),
+        lifetime_(lifetime) {}
+
+ protected:
+  PacketFilter::Action FilterHandshake(const HandshakeHeader& header,
+                                       const DataBuffer& input,
+                                       DataBuffer* output) override {
+    *output = input;
+    output->Write(0, lifetime_, 4);
+    return CHANGE;
+  }
+
+ private:
+  uint32_t lifetime_;
+};
+
+TEST_P(TlsConnectTls13ResumptionToken, GetInfoExpirationUsesTicketLifetime) {
+  const uint32_t kLifetime = 3600;
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  auto filter = MakeTlsFilter<TicketLifetimeRewriter>(server_, kLifetime);
+  filter->EnableDecryption();
+  Connect();
+  SendReceive();
+
+  SSLResumptionTokenInfo tokenInfo = {0};
+  ScopedSSLResumptionTokenInfo token(&tokenInfo);
+  client_->GetTokenInfo(token);
+  EXPECT_LT(now(), token->expirationTime);
+  EXPECT_GE(now() + kLifetime * PR_USEC_PER_SEC, token->expirationTime);
+}
+
+TEST_P(TlsConnectTls13ResumptionToken, ZeroTicketLifetimeIsDiscarded) {
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  auto filter = MakeTlsFilter<TicketLifetimeRewriter>(server_, 0);
+  filter->EnableDecryption();
+  Connect();
+  SendReceive();
+
+  EXPECT_FALSE(client_->resumption_callback_called());
+
+  Reset();
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  ExpectResumption(RESUME_NONE);
+  Connect();
+  SendReceive();
+}
+
+TEST_P(TlsConnectTls13, ZeroTicketLifetimeIsNotResumedFromCache) {
+  ConfigureSessionCache(RESUME_BOTH, RESUME_TICKET);
+  auto filter = MakeTlsFilter<TicketLifetimeRewriter>(server_, 0);
+  filter->EnableDecryption();
+  Connect();
+  SendReceive();
+
+  Reset();
+  ConfigureSessionCache(RESUME_BOTH, RESUME_TICKET);
+  ExpectResumption(RESUME_NONE);
+  Connect();
+  SendReceive();
+}
+
+void TlsConnectTls13ResumptionToken::CheckTicketRefusedAfterExpiration(
+    uint32_t serverLifetimeSecs, uint32_t expectedLifetimeSecs) {
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  auto filter =
+      MakeTlsFilter<TicketLifetimeRewriter>(server_, serverLifetimeSecs);
+  filter->EnableDecryption();
+  Connect();
+  SendReceive();
+
+  SSLResumptionTokenInfo tokenInfo = {0};
+  ScopedSSLResumptionTokenInfo token(&tokenInfo);
+  client_->GetTokenInfo(token);
+  EXPECT_EQ(now() + static_cast<PRTime>(expectedLifetimeSecs) * PR_USEC_PER_SEC,
+            token->expirationTime);
+  const std::vector<uint8_t> saved = client_->GetResumptionToken();
+
+  AdvanceTime(token->expirationTime - now() - PR_USEC_PER_SEC);
+  Reset();
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  ExpectResumption(RESUME_TICKET);
+  Connect();
+  SendReceive();
+
+  AdvanceTime(2 * PR_USEC_PER_SEC);
+  Reset();
+  ConfigureSessionCache(RESUME_BOTH, RESUME_BOTH);
+  StartConnect();
+  EXPECT_EQ(SECFailure, SSL_SetResumptionToken(client_->ssl_fd(), saved.data(),
+                                               saved.size()));
+  EXPECT_EQ(SSL_ERROR_BAD_RESUMPTION_TOKEN_ERROR, PORT_GetError());
+}
+
+static const uint32_t kDay = 24 * 60 * 60;
+
+TEST_P(TlsConnectTls13ResumptionToken, OneDayTicketRefusedAfterOneDay) {
+  CheckTicketRefusedAfterExpiration(kDay, kDay);
+}
+
+TEST_P(TlsConnectTls13ResumptionToken, ThreeDayTicketRefusedAfterTwoDays) {
+  CheckTicketRefusedAfterExpiration(3 * kDay, 2 * kDay);
+}
+
+TEST_P(TlsConnectTls13ResumptionToken, TenDayTicketRefusedAfterTwoDays) {
+  CheckTicketRefusedAfterExpiration(10 * kDay, 2 * kDay);
+}
+
 // Resumption on sessions with client authentication only works with internal
 // caching.
 TEST_P(TlsConnectGenericResumption, ConnectResumeClientAuth) {
