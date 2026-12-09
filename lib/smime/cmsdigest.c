@@ -17,6 +17,8 @@
 #include "secerr.h"
 #include "smime.h"
 
+#include <limits.h>
+
 /*  #define CMS_FIND_LEAK_MULTIPLE 1 */
 #ifdef CMS_FIND_LEAK_MULTIPLE
 static int stop_on_err = 1;
@@ -59,6 +61,12 @@ NSS_CMSDigestContext_StartMultiple(SECAlgorithmID **digestalgs)
     /* It's OK if digcnt is zero.  We have to allow this for "certs only"
     ** messages.
     */
+    /* Also covers the digcnt + 1 pointers allocated in FinishMultiple. */
+    if (digcnt < 0 || digcnt > INT_MAX - 1 ||
+        (size_t)digcnt > SIZE_MAX / sizeof(digestPair)) {
+        PORT_SetError(SEC_ERROR_INVALID_ARGS);
+        return NULL;
+    }
     pool = PORT_NewArena(2048);
     if (!pool)
         return NULL;
