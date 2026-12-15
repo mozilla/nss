@@ -176,7 +176,9 @@ sftk_TLSPRFInit(SFTKSessionContext *context,
     context->multi = PR_TRUE;
 
     keyVal = sftk_FindAttribute(key, CKA_VALUE);
-    keySize = (!keyVal) ? 0 : keyVal->attrib.ulValueLen;
+    if (!keyVal)
+        return CKR_KEY_HANDLE_INVALID;
+    keySize = keyVal->attrib.ulValueLen;
     blockSize = keySize + sizeof(TLSPRFContext);
     prf_cx = (TLSPRFContext *)PORT_Alloc(blockSize);
     if (!prf_cx)
@@ -204,7 +206,6 @@ sftk_TLSPRFInit(SFTKSessionContext *context,
     crv = CKR_OK;
 
 done:
-    if (keyVal)
-        sftk_FreeAttribute(keyVal);
+    sftk_FreeAttribute(keyVal);
     return crv;
 }
