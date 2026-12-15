@@ -2578,7 +2578,7 @@ tls13_HandleClientHelloPart2(sslSocket *ss,
         rv = tls13_ComputeEarlySecretsWithPsk(ss);
         if (rv != SECSuccess) {
             FATAL_ERROR(ss, SEC_ERROR_LIBRARY_FAILURE, internal_error);
-            return SECFailure;
+            goto loser;
         }
     } else {
         if (sid) { /* we had a sid, but it's no longer valid, free it */
