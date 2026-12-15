@@ -4531,6 +4531,10 @@ tls13_HandleCertificate(sslSocket *ss, PRUint8 *b, PRUint32 length, PRBool alrea
             }
             c->derCert = SECITEM_ArenaDupItem(ss->ssl3.peerCertArena,
                                               &derCert);
+            if (!c->derCert) {
+                FATAL_ERROR(ss, SEC_ERROR_NO_MEMORY, internal_error);
+                return SECFailure;
+            }
             c->next = NULL;
 
             if (lastCert) {
