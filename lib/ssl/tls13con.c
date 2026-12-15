@@ -6633,6 +6633,7 @@ tls13_HandleNewSessionTicket(sslSocket *ss, PRUint8 *b, PRUint32 length)
             /* Create a new session ID. */
             sslSessionID *sid = ssl3_NewSessionID(ss, PR_FALSE);
             if (!sid) {
+                SECITEM_FreeItem(&ticket.ticket, PR_FALSE);
                 return SECFailure;
             }
 
@@ -6641,6 +6642,7 @@ tls13_HandleNewSessionTicket(sslSocket *ss, PRUint8 *b, PRUint32 length)
             if (SECITEM_CopyItem(NULL, &sid->peerCertDER,
                                  &ss->sec.ci.sid->peerCertDER) != SECSuccess) {
                 ssl_FreeSID(sid);
+                SECITEM_FreeItem(&ticket.ticket, PR_FALSE);
                 return SECFailure;
             }
 
