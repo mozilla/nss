@@ -7369,6 +7369,7 @@ tls13_HandleEarlyApplicationData(sslSocket *ss, sslBuffer *origBuf)
     it.data = origBuf->buf;
     it.len = origBuf->len;
     if (SECITEM_CopyItem(NULL, &ed->data, &it) != SECSuccess) {
+        PORT_Free(ed);
         FATAL_ERROR(ss, SEC_ERROR_NO_MEMORY, internal_error);
         return SECFailure;
     }
