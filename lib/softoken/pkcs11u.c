@@ -2926,6 +2926,7 @@ sftk_handleSpecial(SFTKSlot *slot, CK_MECHANISM *mech,
             }
             crv = sftk_Attribute2SecItem(NULL, &dhBase, source, CKA_BASE);
             if (crv != CKR_OK) {
+                SECITEM_ZfreeItem(&dhPrime, PR_FALSE);
                 return PR_FALSE;
             }
             dhSubPrime = sftk_VerifyDH_Prime(&dhPrime, &dhGenerator, PR_TRUE);
