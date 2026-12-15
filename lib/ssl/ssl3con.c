@@ -6025,12 +6025,16 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
     flags = 0;
     rv = ssl3_FlushHandshake(ss, flags);
     if (rv != SECSuccess) {
+        sslBuffer_Clear(&chBuf);
+        sslBuffer_Clear(&extensionBuf);
         return rv; /* error code set by ssl3_FlushHandshake */
     }
 
     if (version >= SSL_LIBRARY_VERSION_TLS_1_3) {
         rv = tls13_MaybeDo0RTTHandshake(ss);
         if (rv != SECSuccess) {
+            sslBuffer_Clear(&chBuf);
+            sslBuffer_Clear(&extensionBuf);
             return SECFailure; /* error code set already. */
         }
     }
