@@ -208,9 +208,12 @@ case "$target_os" in
         ;;
 esac
 
+# Detected once here, as the gyp files would otherwise run the script in
+# each directory.
+host_arch=$(${python:-python3} "$cwd/coreconf/detect_host_arch.py")
+gyp_params+=(-Dhost_arch="$host_arch")
 if [ -z "$target_arch" ]; then
     # Assume that the target architecture is the same as the host by default.
-    host_arch=$(${python:-python3} "$cwd/coreconf/detect_host_arch.py")
     target_arch=$host_arch
 fi
 

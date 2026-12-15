@@ -8,11 +8,17 @@
       'variables': {
         'variables': {
           'python%': 'python3',
+          'host_arch%': '',
         },
         # chromium uses pymod_do_main, but gyp doesn't set a sensible
         # Python sys.path (gyp_chromium does).
         'python%': '<(python)',
-        'host_arch%': '<!("<(python)" <(DEPTH)/coreconf/detect_host_arch.py)',
+        'host_arch%': '<(host_arch)',
+        'conditions': [
+          ['host_arch==""', {
+            'host_arch': '<!("<(python)" <(DEPTH)/coreconf/detect_host_arch.py)',
+          }],
+        ],
       },
       'python%': '<(python)',
       'host_arch%': '<(host_arch)',
