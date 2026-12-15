@@ -487,6 +487,13 @@ CERT_NewTempCertificate(CERTCertDBHandle *handle, SECItem *derCert,
         CERT_MapStanError();
         goto loser;
     }
+    /* The store is also keyed by issuer/serial. Reject a different
+     * encoding, as above. */
+    if (!nssItem_Equal(&tempCert->encoding, &c->encoding, NULL)) {
+        nssCertificate_Destroy(tempCert);
+        PORT_SetError(SEC_ERROR_REUSED_ISSUER_AND_SERIAL);
+        goto loser;
+    }
     /* destroy our copy */
     NSSCertificate_Destroy(c);
     /* and use the stored entry */
