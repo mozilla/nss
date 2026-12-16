@@ -10,6 +10,7 @@
 
 #include "cert.h"
 #include "certdb.h"
+#include "der_cert.h"
 #include "nss.h"
 #include "nss_scoped_ptrs.h"
 #include "pk11pub.h"
@@ -207,5 +208,61 @@ TEST_F(CertTest, ChangeTempCertTrust) {
     ASSERT_EQ(SECSuccess, CERT_GetCertTrust(found.get(), &current));
     EXPECT_EQ(expected.sslFlags, current.sslFlags);
   }
+}
+
+TEST_F(CertTest, FindCertByDERCertComparesEncoding) {
+  Bytes der = MakeTestCert("find by der", 1, {1});
+  Bytes otherDER = MakeTestCert("find by der", 1, {2});
+  SECItem item = {siBuffer, der.data(), static_cast<unsigned int>(der.size())};
+  SECItem otherItem = {siBuffer, otherDER.data(),
+                       static_cast<unsigned int>(otherDER.size())};
+
+  ScopedCERTCertificate cert(CERT_NewTempCertificate(
+      CERT_GetDefaultCertDB(), &item, nullptr, false, true));
+  ASSERT_TRUE(cert);
+
+  ScopedCERTCertificate found(
+      CERT_FindCertByDERCert(CERT_GetDefaultCertDB(), &item));
+  EXPECT_EQ(cert.get(), found.get());
+
+  found.reset(CERT_FindCertByDERCert(CERT_GetDefaultCertDB(), &otherItem));
+  EXPECT_FALSE(found);
+  EXPECT_EQ(SEC_ERROR_REUSED_ISSUER_AND_SERIAL, PORT_GetError());
+}
+
+// A temporary certificate that collides with a permanent one must not hide it.
+TEST_F(CertTest, FindCertByDERCertPermBehindTempCollision) {
+  ScopedPK11SlotInfo slot(PK11_GetInternalKeySlot());
+  ASSERT_TRUE(slot);
+  if (PK11_NeedUserInit(slot.get())) {
+    ASSERT_EQ(PK11_InitPin(slot.get(), "", "password"), SECSuccess);
+  }
+
+  Bytes der = MakeTestCert("find by der behind temp", 1, {1});
+  Bytes otherDER = MakeTestCert("find by der behind temp", 1, {2});
+  SECItem item = {siBuffer, der.data(), static_cast<unsigned int>(der.size())};
+  SECItem otherItem = {siBuffer, otherDER.data(),
+                       static_cast<unsigned int>(otherDER.size())};
+
+  ScopedCERTCertificate cert(CERT_NewTempCertificate(
+      CERT_GetDefaultCertDB(), &item, nullptr, true, true));
+  ASSERT_TRUE(cert);
+  ASSERT_EQ(SECSuccess,
+            PK11_ImportCert(slot.get(), cert.get(), CK_INVALID_HANDLE,
+                            "find by der", false));
+  cert = nullptr;
+
+  // isperm skips the lookup that would find the permanent certificate.
+  ScopedCERTCertificate other(CERT_NewTempCertificate(
+      CERT_GetDefaultCertDB(), &otherItem, nullptr, true, true));
+  ASSERT_TRUE(other);
+
+  ScopedCERTCertificate found(
+      CERT_FindCertByDERCert(CERT_GetDefaultCertDB(), &item));
+  ASSERT_TRUE(found);
+  EXPECT_TRUE(SECITEM_ItemsAreEqual(&item, &found->derCert));
+
+  found.reset(CERT_FindCertByDERCert(CERT_GetDefaultCertDB(), &otherItem));
+  EXPECT_EQ(other.get(), found.get());
 }
 }  // namespace nss_test
