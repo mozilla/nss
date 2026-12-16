@@ -5877,6 +5877,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
      */
     if (sid->u.ssl3.lock) {
         unlockNeeded = PR_TRUE;
+        ssl_ReferenceSID(sid);
         PR_RWLock_Rlock(sid->u.ssl3.lock);
     }
 
@@ -6011,6 +6012,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
     if (unlockNeeded) {
         /* Note: goto loser can't be used past this point. */
         PR_RWLock_Unlock(sid->u.ssl3.lock);
+        ssl_FreeSID(sid);
     }
 
     if (ss->xtnData.sentSessionTicketInClientHello) {
@@ -6047,6 +6049,7 @@ ssl3_SendClientHello(sslSocket *ss, sslClientHelloType type)
 loser:
     if (unlockNeeded) {
         PR_RWLock_Unlock(sid->u.ssl3.lock);
+        ssl_FreeSID(sid);
     }
     sslBuffer_Clear(&chBuf);
     sslBuffer_Clear(&extensionBuf);
