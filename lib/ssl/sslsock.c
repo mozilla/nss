@@ -4139,7 +4139,7 @@ ssl_FreeKeyPair(sslKeyPair *keyPair)
  * group that has no ECDH key pair and populates the kemKeys/kemCt fields
  * separately. */
 sslEphemeralKeyPair *
-ssl_NewEphemeralKeyPairWithKeys(const sslNamedGroupDef *group, sslKeyPair *keys)
+ssl_NewEphemeralKeyPair(const sslNamedGroupDef *group, sslKeyPair *keys)
 {
     sslEphemeralKeyPair *pair;
 
@@ -4158,27 +4158,6 @@ ssl_NewEphemeralKeyPairWithKeys(const sslNamedGroupDef *group, sslKeyPair *keys)
     pair->keys = keys;
     pair->kemKeys = NULL;
     pair->kemCt = NULL;
-
-    return pair;
-}
-
-sslEphemeralKeyPair *
-ssl_NewEphemeralKeyPair(const sslNamedGroupDef *group,
-                        SECKEYPrivateKey *privKey, SECKEYPublicKey *pubKey)
-{
-    sslKeyPair *keys;
-    sslEphemeralKeyPair *pair;
-
-    keys = ssl_NewKeyPair(privKey, pubKey);
-    if (!keys) {
-        return NULL;
-    }
-
-    pair = ssl_NewEphemeralKeyPairWithKeys(group, keys);
-    if (!pair) {
-        ssl_FreeKeyPair(keys);
-        return NULL; /* error already set */
-    }
 
     return pair;
 }

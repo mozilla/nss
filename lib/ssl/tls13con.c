@@ -584,7 +584,7 @@ tls13_CreateKeyShare(sslSocket *ss, const sslNamedGroupDef *groupDef,
         case ssl_kea_kem:
             /* Allocate an sslEphemeralKeyPair with a NULL `keys` field; the
              * client's KEM key pair is generated below. */
-            keyPair = ssl_NewEphemeralKeyPairWithKeys(groupDef, NULL);
+            keyPair = ssl_NewEphemeralKeyPair(groupDef, NULL);
             if (!keyPair) {
                 return SECFailure;
             }

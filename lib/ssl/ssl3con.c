@@ -10463,7 +10463,6 @@ ssl_CreateDHEKeyPair(const sslNamedGroupDef *groupDef,
     SECKEYDHParams dhParam;
     SECKEYPublicKey *pubKey = NULL;   /* Ephemeral DH key */
     SECKEYPrivateKey *privKey = NULL; /* Ephemeral DH key */
-    sslEphemeralKeyPair *pair;
 
     dhParam.prime.data = params->prime.data;
     dhParam.prime.len = params->prime.len;
@@ -10482,11 +10481,16 @@ ssl_CreateDHEKeyPair(const sslNamedGroupDef *groupDef,
         return SECFailure;
     }
 
-    pair = ssl_NewEphemeralKeyPair(groupDef, privKey, pubKey);
-    if (!pair) {
+    sslKeyPair *keys = ssl_NewKeyPair(privKey, pubKey);
+    if (!keys) {
         SECKEY_DestroyPrivateKey(privKey);
         SECKEY_DestroyPublicKey(pubKey);
+        return SECFailure;
+    }
 
+    sslEphemeralKeyPair *pair = ssl_NewEphemeralKeyPair(groupDef, keys);
+    if (!pair) {
+        ssl_FreeKeyPair(keys);
         return SECFailure;
     }
 

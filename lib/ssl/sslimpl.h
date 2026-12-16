@@ -1535,9 +1535,6 @@ extern sslKeyPair *ssl_GetKeyPairRef(sslKeyPair *keyPair);
 extern void ssl_FreeKeyPair(sslKeyPair *keyPair);
 
 extern sslEphemeralKeyPair *ssl_NewEphemeralKeyPair(
-    const sslNamedGroupDef *group,
-    SECKEYPrivateKey *privKey, SECKEYPublicKey *pubKey);
-extern sslEphemeralKeyPair *ssl_NewEphemeralKeyPairWithKeys(
     const sslNamedGroupDef *group, sslKeyPair *keys);
 extern sslEphemeralKeyPair *ssl_CopyEphemeralKeyPair(
     sslEphemeralKeyPair *keyPair);
