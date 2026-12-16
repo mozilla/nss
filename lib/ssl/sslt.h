@@ -405,6 +405,14 @@ typedef struct SSLChannelInfoStr {
     /* This field contains the group requested in the key_share extension of the
      * HelloRetryRequest, or ssl_grp_none if no group was requested. */
     SSLNamedGroup helloRetryGroup;
+    /* When attempting to resume a TLS 1.3 session, the client can send an
+     * extra key share in its initial ClientHello for the group negotiated
+     * in the original session. This lets the server select that group
+     * without sending a HelloRetryRequest to request a share for it.
+     * This field records the group of the extra share, even if the server
+     * declines resumption. It is ssl_grp_none if no extra share was sent
+     * and is always ssl_grp_none on the server. */
+    SSLNamedGroup helloRetryHintGroup;
 
     /* When adding new fields to this structure, please document the
      * NSS version in which they were added. */

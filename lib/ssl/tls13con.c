@@ -673,9 +673,7 @@ tls13_SetupClientHello(sslSocket *ss, sslClientHelloType chType)
         return SECFailure;
     }
 
-    /* Select the first enabled group.
-     * TODO(ekr@rtfm.com): be smarter about offering the group
-     * that the other side negotiated if we are resuming. */
+    /* Select the first enabled group. */
     PORT_Assert(PR_CLIST_IS_EMPTY(&ss->ephemeralKeyPairs));
     for (i = 0; i < SSL_NAMED_GROUP_COUNT; ++i) {
         if (!ss->namedGroupPreferences[i]) {
@@ -687,6 +685,20 @@ tls13_SetupClientHello(sslSocket *ss, sslClientHelloType chType)
         }
         if (++numShares > ss->additionalShares) {
             break;
+        }
+    }
+
+    if (sid->cached != never_cached &&
+        sid->version >= SSL_LIBRARY_VERSION_TLS_1_3 &&
+        !ss->ssl3.hs.echHpkeCtx) {
+        const sslNamedGroupDef *group = ssl_LookupNamedGroup(sid->keaGroup);
+        if (ssl_NamedGroupEnabled(ss, group) &&
+            !ssl_HaveEphemeralKeyPair(ss, group)) {
+            rv = tls13_AddKeyShare(ss, group);
+            if (rv != SECSuccess) {
+                return SECFailure;
+            }
+            ss->ssl3.hs.helloRetryHintGroup = group;
         }
     }
 

@@ -817,6 +817,9 @@ typedef struct SSL3HandshakeStateStr {
     /* The group requested in the key_share of a TLS 1.3 HRR.
      * One per handshake (RFC 9846, Section 4.3.8). */
     const sslNamedGroupDef *helloRetryGroup;
+    /* Client: the group of the extra key share sent in the initial
+     * ClientHello when attempting TLS 1.3 resumption. */
+    const sslNamedGroupDef *helloRetryHintGroup;
 
     /*
         KeyUpdate variables:

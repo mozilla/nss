@@ -95,6 +95,9 @@ SSL_GetChannelInfo(PRFileDesc *fd, SSLChannelInfo *info, PRUintn len)
         inf.helloRetryGroup = ss->ssl3.hs.helloRetryGroup
                                   ? ss->ssl3.hs.helloRetryGroup->name
                                   : ssl_grp_none;
+        inf.helloRetryHintGroup = ss->ssl3.hs.helloRetryHintGroup
+                                      ? ss->ssl3.hs.helloRetryHintGroup->name
+                                      : ssl_grp_none;
 
         if (sid) {
             unsigned int sidLen;
