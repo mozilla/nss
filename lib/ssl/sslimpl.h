@@ -814,6 +814,10 @@ typedef struct SSL3HandshakeStateStr {
     /* TLS 1.3 GREASE state. */
     tls13ClientGrease *grease;
 
+    /* The group requested in the key_share of a TLS 1.3 HRR.
+     * One per handshake (RFC 9846, Section 4.3.8). */
+    const sslNamedGroupDef *helloRetryGroup;
+
     /*
         KeyUpdate variables:
         This is true if we deferred sending a key update as

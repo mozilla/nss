@@ -91,6 +91,10 @@ SSL_GetChannelInfo(PRFileDesc *fd, SSLChannelInfo *info, PRUintn len)
         }
         inf.peerDelegCred = tls13_IsVerifyingWithDelegatedCredential(ss);
         inf.echAccepted = ss->ssl3.hs.echAccepted;
+        inf.helloRetryRequested = ss->ssl3.hs.helloRetry;
+        inf.helloRetryGroup = ss->ssl3.hs.helloRetryGroup
+                                  ? ss->ssl3.hs.helloRetryGroup->name
+                                  : ssl_grp_none;
 
         if (sid) {
             unsigned int sidLen;

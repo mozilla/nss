@@ -2432,6 +2432,7 @@ tls13_HandleClientHelloPart2(sslSocket *ss,
             FATAL_ERROR(ss, SSL_ERROR_BAD_2ND_CLIENT_HELLO, illegal_parameter);
             goto loser;
         }
+        ss->ssl3.hs.helloRetryGroup = previousGroup;
     }
 
     /* Now merge the ClientHello into the hash state. */

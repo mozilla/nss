@@ -398,6 +398,14 @@ typedef struct SSLChannelInfoStr {
      * current connection */
     PRBool isFIPS;
 
+    /* The following fields were added in NSS 3.136 */
+    /* This field is PR_TRUE if a TLS 1.3 HelloRetryRequest was sent or
+     * received during the handshake. */
+    PRBool helloRetryRequested;
+    /* This field contains the group requested in the key_share extension of the
+     * HelloRetryRequest, or ssl_grp_none if no group was requested. */
+    SSLNamedGroup helloRetryGroup;
+
     /* When adding new fields to this structure, please document the
      * NSS version in which they were added. */
 } SSLChannelInfo;
