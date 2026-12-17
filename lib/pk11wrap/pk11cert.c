@@ -315,6 +315,9 @@ pk11_fastCert(PK11SlotInfo *slot, CK_OBJECT_HANDLE certID,
     // on the heap).
     c = nssTrustDomain_AddCertToCache(td, c);
     if (!c) {
+        if (NSS_GetError() == NSS_ERROR_INVALID_CERTIFICATE) {
+            PORT_SetError(SEC_ERROR_REUSED_ISSUER_AND_SERIAL);
+        }
         return NULL;
     }
     return STAN_GetCERTCertificateOrRelease(c);
@@ -1606,6 +1609,9 @@ PK11_FindCertByIssuerAndSNOnToken(PK11SlotInfo *slot,
     // 'cert'.
     cert = nssTrustDomain_AddCertToCache(td, cert);
     if (!cert) {
+        if (NSS_GetError() == NSS_ERROR_INVALID_CERTIFICATE) {
+            PORT_SetError(SEC_ERROR_REUSED_ISSUER_AND_SERIAL);
+        }
         goto loser;
     }
     /* on failure, cert is freed below */
