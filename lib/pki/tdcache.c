@@ -625,6 +625,8 @@ merge_object_instances(
     return rv;
 }
 
+extern const NSSError NSS_ERROR_INVALID_CERTIFICATE;
+
 NSS_IMPLEMENT NSSCertificate *
 nssTrustDomain_AddCertToCache(
     NSSTrustDomain *td,
@@ -651,6 +653,13 @@ nssTrustDomain_AddCertToCache(
     /* If it exists in the issuer/serial hash, it's already in all */
     ce = (cache_entry *)nssHash_Lookup(td->cache->issuerAndSN, cert);
     if (ce) {
+        if (!nssItem_Equal(&ce->entry.cert->encoding, &cert->encoding, NULL)) {
+            PR_Unlock(td->cache->lock);
+            nss_ZFreeIf(certNickname);
+            nssCertificate_Destroy(cert); // consume the owned reference to cert
+            nss_SetError(NSS_ERROR_INVALID_CERTIFICATE);
+            return NULL;
+        }
         ce->hits++;
         ce->lastHit = PR_Now();
         rvCert = nssCertificate_AddRef(ce->entry.cert);
