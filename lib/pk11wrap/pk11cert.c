@@ -361,7 +361,7 @@ PK11_MakeCertFromHandle(PK11SlotInfo *slot, CK_OBJECT_HANDLE certID,
         cert->slot = PK11_ReferenceSlot(slot);
         cert->pkcs11ID = certID;
         cert->ownSlot = PR_TRUE;
-        cert->series = slot->series;
+        cert->series = PK11_GetSlotSeries(slot);
     }
 
     trust = (CERTCertTrust *)PORT_ArenaAlloc(cert->arena, sizeof(CERTCertTrust));
@@ -1688,8 +1688,8 @@ pk11_keyIDHash_populate(void *wincx)
                    sizeof(CK_SLOT_ID));
             memcpy(&slotid->data[sizeof(CK_SLOT_ID)], &mlp->module->moduleID,
                    sizeof(SECMODModuleID));
-            cert_UpdateSubjectKeyIDSlotCheck(slotid,
-                                             mlp->module->slots[i]->series);
+            cert_UpdateSubjectKeyIDSlotCheck(
+                slotid, PK11_GetSlotSeries(mlp->module->slots[i]));
         }
     }
     SECMOD_ReleaseReadLock(moduleLock);
@@ -2113,7 +2113,7 @@ PK11_FindObjectForCert(CERTCertificate *cert, void *wincx, PK11SlotInfo **pSlot)
             cert->slot = PK11_ReferenceSlot(*pSlot);
             cert->pkcs11ID = certHandle;
             cert->ownSlot = PR_TRUE;
-            cert->series = cert->slot->series;
+            cert->series = PK11_GetSlotSeries(cert->slot);
         }
     }
 
@@ -2646,12 +2646,12 @@ PK11_FindCertInSlot(PK11SlotInfo *slot, CERTCertificate *cert, void *wincx)
     CK_OBJECT_HANDLE certh;
 
     if (cert->slot == slot) {
+        int series = PK11_GetSlotSeries(slot);
         certh = cert->pkcs11ID;
-        if ((certh == CK_INVALID_HANDLE) ||
-            (cert->series != slot->series)) {
+        if ((certh == CK_INVALID_HANDLE) || (cert->series != series)) {
             certh = PK11_FindEncodedCertInSlot(slot, &cert->derCert, wincx);
             cert->pkcs11ID = certh;
-            cert->series = slot->series;
+            cert->series = series;
         }
     } else {
         certh = PK11_FindEncodedCertInSlot(slot, &cert->derCert, wincx);
