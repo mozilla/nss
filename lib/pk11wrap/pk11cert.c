@@ -759,9 +759,9 @@ find_certs_from_uri(const char *uriString, void *wincx)
 
     label = PK11URI_GetPathAttribute(uri, PK11URI_PATTR_OBJECT);
     if (label) {
-        (void)nssTrustDomain_GetCertsForNicknameFromCache(defaultTD,
-                                                          label,
-                                                          certList);
+        nssTrustDomain_GetCertsForNicknameFromCache(defaultTD,
+                                                    label,
+                                                    certList);
     } else {
         (void)nssTrustDomain_GetCertsFromCache(defaultTD, certList);
     }
@@ -948,9 +948,9 @@ find_certs_from_nickname(const char *nickname, void *wincx)
             nssPKIObjectCollection_Destroy(collection);
             goto loser;
         }
-        (void)nssTrustDomain_GetCertsForNicknameFromCache(defaultTD,
-                                                          nickname,
-                                                          certList);
+        nssTrustDomain_GetCertsForNicknameFromCache(defaultTD,
+                                                    nickname,
+                                                    certList);
         transfer_token_certs_to_collection(certList, token, collection);
         nssList_Clear(certList, cert_destructor);
         instances = nssToken_FindCertificatesByNickname(token,
@@ -966,9 +966,9 @@ find_certs_from_nickname(const char *nickname, void *wincx)
             PORT_Strchr(nickname, '@') != NULL) {
             char *lowercaseName = CERT_FixupEmailAddr(nickname);
             if (lowercaseName) {
-                (void)nssTrustDomain_GetCertsForEmailAddressFromCache(defaultTD,
-                                                                      lowercaseName,
-                                                                      certList);
+                nssTrustDomain_GetCertsForEmailAddressFromCache(defaultTD,
+                                                                lowercaseName,
+                                                                certList);
                 transfer_token_certs_to_collection(certList, token, collection);
                 nssList_Clear(certList, cert_destructor);
                 instances = nssToken_FindCertificatesByEmail(token,
@@ -2214,8 +2214,7 @@ PK11_TraverseCertsForSubjectInSlot(CERTCertificate *cert, PK11SlotInfo *slot,
         (void)nssToken_Destroy(token);
         return SECFailure;
     }
-    (void)nssTrustDomain_GetCertsForSubjectFromCache(td, &subject,
-                                                     subjectList);
+    nssTrustDomain_GetCertsForSubjectFromCache(td, &subject, subjectList);
     transfer_token_certs_to_collection(subjectList, token, collection);
     nssList_Clear(subjectList, cert_destructor);
     instances = nssToken_FindCertificatesBySubject(token, NULL,
@@ -2290,7 +2289,7 @@ PK11_TraverseCertsForNicknameInSlot(SECItem *nickname, PK11SlotInfo *slot,
     if (!nameList) {
         goto loser;
     }
-    (void)nssTrustDomain_GetCertsForNicknameFromCache(td, nick, nameList);
+    nssTrustDomain_GetCertsForNicknameFromCache(td, nick, nameList);
     transfer_token_certs_to_collection(nameList, token, collection);
     nssList_Clear(nameList, cert_destructor);
     instances = nssToken_FindCertificatesByNickname(token, NULL,
