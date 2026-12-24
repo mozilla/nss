@@ -809,6 +809,291 @@ TEST_F(TestVectors, HpkeVectors) {
   }
 }
 
+struct WycheproofHpkeDecryption {
+  std::vector<uint8_t> aad;
+  std::vector<uint8_t> ct;
+  std::vector<uint8_t> pt;
+  bool valid;
+};
+
+struct WycheproofHpkeCase {
+  uint64_t id;
+  bool valid;
+  bool acceptable;
+  std::vector<uint8_t> skRm;
+  std::vector<uint8_t> pkRm;
+  std::vector<uint8_t> skEm;
+  std::vector<uint8_t> info;
+  std::vector<uint8_t> aad;
+  std::vector<uint8_t> pt;
+  std::vector<uint8_t> enc;
+  std::vector<uint8_t> ct;
+  std::vector<WycheproofHpkeDecryption> decryptions;
+};
+
+struct WycheproofHpkeGroup {
+  HpkeKemId kem;
+  HpkeKdfId kdf;
+  HpkeAeadId aead;
+};
+
+class WycheproofHpke : public HpkeTest, public ::testing::Test {
+ protected:
+  typedef std::function<void(const WycheproofHpkeGroup&,
+                             const WycheproofHpkeCase&)>
+      CaseRunner;
+
+  static void ReadDecryptions(JsonReader& r,
+                              std::vector<WycheproofHpkeDecryption>* out) {
+    while (r.NextItemArray()) {
+      WycheproofHpkeDecryption d = {};
+      while (r.NextItem()) {
+        std::string n = r.ReadLabel();
+        if (n == "") {
+          break;
+        }
+        if (n == "aad") {
+          d.aad = r.ReadHex();
+        } else if (n == "ct") {
+          d.ct = r.ReadHex();
+        } else if (n == "pt") {
+          d.pt = r.ReadHex();
+        } else if (n == "result") {
+          d.valid = r.ReadString() == "valid";
+        } else if (n == "sequenceNumber") {
+          r.SkipValue();
+        } else {
+          FAIL() << "unknown decryption key: " << n;
+        }
+      }
+      out->push_back(d);
+    }
+  }
+
+  static void ReadCaseAttr(WycheproofHpkeCase& t, const std::string& n,
+                           JsonReader& r) {
+    if (n == "skRm") {
+      t.skRm = r.ReadHex();
+    } else if (n == "pkRm") {
+      t.pkRm = r.ReadHex();
+    } else if (n == "skEm") {
+      t.skEm = r.ReadHex();
+    } else if (n == "info") {
+      t.info = r.ReadHex();
+    } else if (n == "aad") {
+      t.aad = r.ReadHex();
+    } else if (n == "pt") {
+      t.pt = r.ReadHex();
+    } else if (n == "enc") {
+      t.enc = r.ReadHex();
+    } else if (n == "ct") {
+      t.ct = r.ReadHex();
+    } else if (n == "decryptions") {
+      ReadDecryptions(r, &t.decryptions);
+    } else if (n == "ikmE") {
+      r.SkipValue();
+    } else {
+      FAIL() << "unknown test key: " << n;
+    }
+  }
+
+  void RunFile(const std::string& name, const std::string& schema,
+               const std::string& type, const CaseRunner& run_case) {
+    WycheproofHeader(name, "HPKE", schema, [&](JsonReader& r) {
+      WycheproofHpkeGroup group = {};
+      std::vector<WycheproofHpkeCase> tests;
+      while (r.NextItem()) {
+        std::string n = r.ReadLabel();
+        if (n == "") {
+          break;
+        }
+        if (n == "type") {
+          ASSERT_EQ(type, r.ReadString());
+        } else if (n == "kemId") {
+          group.kem = static_cast<HpkeKemId>(r.ReadInt());
+        } else if (n == "kdfId") {
+          group.kdf = static_cast<HpkeKdfId>(r.ReadInt());
+        } else if (n == "aeadId") {
+          group.aead = static_cast<HpkeAeadId>(r.ReadInt());
+        } else if (n == "source" || n == "kem" || n == "kdf" || n == "aead") {
+          r.SkipValue();
+        } else if (n == "tests") {
+          WycheproofReadTests(
+              r, &tests, ReadCaseAttr, false,
+              [](WycheproofHpkeCase& t, const std::string& result,
+                 const std::vector<std::string>&) {
+                t.acceptable = result == "acceptable";
+              });
+        } else {
+          FAIL() << "unknown label in group: " << n;
+        }
+      }
+
+      if (PK11_HPKE_ValidateParameters(group.kem, group.kdf, group.aead) !=
+          SECSuccess) {
+        std::cout << "Skipping unsupported suite " << group.kem << "/"
+                  << group.kdf << "/" << group.aead << std::endl;
+        return;
+      }
+      for (const auto& t : tests) {
+        SCOPED_TRACE(t.id);
+        run_case(group, t);
+      }
+    });
+  }
+
+  ScopedSECKEYPrivateKey ImportPrivateKey(HpkeKemId kem,
+                                          const std::vector<uint8_t>& sk,
+                                          const std::vector<uint8_t>& pk) {
+    ScopedPK11SlotInfo slot(PK11_GetInternalSlot());
+    EXPECT_TRUE(slot);
+    std::vector<uint8_t> der = HpkeVector::EncodePrivateKey(kem, sk, pk);
+    SECItem item = {siBuffer, der.data(),
+                    static_cast<unsigned int>(der.size())};
+    SECKEYPrivateKey* key = nullptr;
+    SECStatus rv = nss_test::ImportDERPrivateKeyInfoAndReturnKey(
+        slot.get(), &item, nullptr, nullptr, false, false, KU_ALL, &key,
+        nullptr);
+    EXPECT_EQ(SECSuccess, rv);
+    return ScopedSECKEYPrivateKey(rv == SECSuccess ? key : nullptr);
+  }
+
+  ScopedHpkeContext NewContext(const WycheproofHpkeGroup& g) {
+    ScopedHpkeContext cx(
+        PK11_HPKE_NewContext(g.kem, g.kdf, g.aead, nullptr, nullptr));
+    EXPECT_TRUE(cx);
+    return cx;
+  }
+
+  static SECItem ToItem(const std::vector<uint8_t>& v) {
+    return {siBuffer, toUcharPtr(v.data()),
+            static_cast<unsigned int>(v.size())};
+  }
+
+  bool TryOpen(const ScopedHpkeContext& cx, const std::vector<uint8_t>& aad,
+               const std::vector<uint8_t>& ct, std::vector<uint8_t>* out) {
+    SECItem aad_item = ToItem(aad);
+    SECItem ct_item = ToItem(ct);
+    SECItem* opened = nullptr;
+    if (PK11_HPKE_Open(cx.get(), &aad_item, &ct_item, &opened) != SECSuccess) {
+      return false;
+    }
+    ScopedSECItem scoped(opened);
+    out->assign(opened->data, opened->data + opened->len);
+    return true;
+  }
+
+  bool SetupReceiver(const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t,
+                     ScopedHpkeContext* cx) {
+    ScopedSECKEYPrivateKey sk = ImportPrivateKey(g.kem, t.skRm, t.pkRm);
+    if (!sk) {
+      return false;
+    }
+    ScopedSECKEYPublicKey pk(SECKEY_ConvertToPublicKey(sk.get()));
+    EXPECT_TRUE(pk);
+    *cx = NewContext(g);
+    SECItem enc = ToItem(t.enc);
+    SECItem info = ToItem(t.info);
+    return PK11_HPKE_SetupR(cx->get(), pk.get(), sk.get(), &enc, &info) ==
+           SECSuccess;
+  }
+
+  void RunDecrypt(const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+    ScopedHpkeContext cx;
+    bool ok = SetupReceiver(g, t, &cx);
+    if (t.valid) {
+      ASSERT_TRUE(ok);
+    }
+    if (!ok) {
+      return;
+    }
+    std::vector<uint8_t> opened;
+    if (TryOpen(cx, t.aad, t.ct, &opened)) {
+      EXPECT_TRUE(t.valid || t.acceptable);
+      EXPECT_EQ(t.pt, opened);
+    } else {
+      EXPECT_FALSE(t.valid);
+    }
+  }
+
+  void RunSequence(const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+    ScopedHpkeContext cx;
+    ASSERT_TRUE(SetupReceiver(g, t, &cx));
+    size_t i = 0;
+    for (const auto& d : t.decryptions) {
+      SCOPED_TRACE(i++);
+      std::vector<uint8_t> opened;
+      bool ok = TryOpen(cx, d.aad, d.ct, &opened);
+      EXPECT_EQ(d.valid, ok);
+      if (ok && d.valid) {
+        EXPECT_EQ(d.pt, opened);
+      }
+    }
+  }
+
+  void RunEncap(const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+    ScopedHpkeContext cx = NewContext(g);
+    ASSERT_TRUE(cx);
+    SECKEYPublicKey* pk_tmp = nullptr;
+    if (PK11_HPKE_Deserialize(cx.get(), t.pkRm.data(),
+                              static_cast<unsigned int>(t.pkRm.size()),
+                              &pk_tmp) != SECSuccess) {
+      EXPECT_FALSE(t.valid);
+      return;
+    }
+    ScopedSECKEYPublicKey pk_r(pk_tmp);
+
+    ScopedSECKEYPrivateKey sk_e;
+    ScopedSECKEYPublicKey pk_e;
+    bool deterministic = !t.enc.empty() && !t.skEm.empty();
+    if (deterministic) {
+      sk_e = ImportPrivateKey(g.kem, t.skEm, t.enc);
+      ASSERT_TRUE(sk_e);
+      pk_e.reset(SECKEY_ConvertToPublicKey(sk_e.get()));
+      ASSERT_TRUE(pk_e);
+    }
+
+    SECItem info = ToItem(t.info);
+    SECStatus rv =
+        PK11_HPKE_SetupS(cx.get(), pk_e.get(), sk_e.get(), pk_r.get(), &info);
+    if (rv != SECSuccess) {
+      EXPECT_FALSE(t.valid);
+      return;
+    }
+    EXPECT_TRUE(t.valid || t.acceptable);
+    if (!deterministic) {
+      return;
+    }
+    CheckEquality(t.enc,
+                  const_cast<SECItem*>(PK11_HPKE_GetEncapPubKey(cx.get())));
+    std::vector<uint8_t> sealed;
+    Seal(cx, t.aad, t.pt, &sealed);
+    EXPECT_EQ(t.ct, sealed);
+  }
+};
+
+TEST_F(WycheproofHpke, X25519Decrypt) {
+  RunFile("hpke_x25519_decrypt", "hpke_decrypt_test_schema.json", "HpkeTest",
+          [this](const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+            RunDecrypt(g, t);
+          });
+}
+
+TEST_F(WycheproofHpke, X25519Encap) {
+  RunFile("hpke_x25519_encap", "hpke_encap_test_schema.json", "HpkeEncapTest",
+          [this](const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+            RunEncap(g, t);
+          });
+}
+
+TEST_F(WycheproofHpke, X25519Sequence) {
+  RunFile("hpke_x25519_sequence", "hpke_sequence_test_schema.json",
+          "HpkeSequenceTest",
+          [this](const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+            RunSequence(g, t);
+          });
+}
+
 class ModeParameterizedTest
     : public HpkeTest,
       public ::testing::TestWithParam<
