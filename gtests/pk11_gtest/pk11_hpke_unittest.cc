@@ -248,6 +248,29 @@ class HpkeTest {
     CheckEquality(expected_vec, actual);
   }
 
+  /* The hybrid KEMs have no PKCS #8 form, so their decapsulation key is
+   * imported straight from the seed via a PKCS #11 template. */
+  static SECKEYPrivateKey* ImportCompKemPrivateKey(
+      const ScopedPK11SlotInfo& slot, const std::vector<uint8_t>& seed) {
+    CK_OBJECT_CLASS cls = CKO_PRIVATE_KEY;
+    CK_KEY_TYPE key_type = CKK_COMP_KEM;
+    CK_COMP_KEM_PARAMETER_SET_TYPE param_set = CKP_COMP_KEM_MLKEM768_X25519;
+    CK_BBOOL ck_true = CK_TRUE;
+    CK_BBOOL ck_false = CK_FALSE;
+    CK_ATTRIBUTE templ[] = {
+        {CKA_CLASS, &cls, sizeof(cls)},
+        {CKA_KEY_TYPE, &key_type, sizeof(key_type)},
+        {CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
+        {CKA_TOKEN, &ck_false, sizeof(ck_false)},
+        {CKA_PRIVATE, &ck_false, sizeof(ck_false)},
+        {CKA_SENSITIVE, &ck_false, sizeof(ck_false)},
+        {CKA_DECAPSULATE, &ck_true, sizeof(ck_true)},
+        {CKA_SEED, toUcharPtr(seed.data()), static_cast<CK_ULONG>(seed.size())},
+    };
+    return PK11_CreatePrivateKeyFromTemplate(slot.get(), templ,
+                                             PR_ARRAY_SIZE(templ), nullptr);
+  }
+
   void ExportSecret(const ScopedHpkeContext& receiver,
                     ScopedPK11SymKey& exported) {
     std::vector<uint8_t> context = {'c', 't', 'x', 't'};
@@ -583,29 +606,6 @@ struct HpkeVector {
 };
 
 class TestVectors : public HpkeTest, public ::testing::Test {
-  /* The hybrid KEMs have no PKCS #8 form, so their decapsulation key is
-   * imported straight from the seed via a PKCS #11 template. */
-  static SECKEYPrivateKey* ImportCompKemPrivateKey(
-      const ScopedPK11SlotInfo& slot, const std::vector<uint8_t>& seed) {
-    CK_OBJECT_CLASS cls = CKO_PRIVATE_KEY;
-    CK_KEY_TYPE key_type = CKK_COMP_KEM;
-    CK_COMP_KEM_PARAMETER_SET_TYPE param_set = CKP_COMP_KEM_MLKEM768_X25519;
-    CK_BBOOL ck_true = CK_TRUE;
-    CK_BBOOL ck_false = CK_FALSE;
-    CK_ATTRIBUTE templ[] = {
-        {CKA_CLASS, &cls, sizeof(cls)},
-        {CKA_KEY_TYPE, &key_type, sizeof(key_type)},
-        {CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-        {CKA_TOKEN, &ck_false, sizeof(ck_false)},
-        {CKA_PRIVATE, &ck_false, sizeof(ck_false)},
-        {CKA_SENSITIVE, &ck_false, sizeof(ck_false)},
-        {CKA_DECAPSULATE, &ck_true, sizeof(ck_true)},
-        {CKA_SEED, toUcharPtr(seed.data()), static_cast<CK_ULONG>(seed.size())},
-    };
-    return PK11_CreatePrivateKeyFromTemplate(slot.get(), templ,
-                                             PR_ARRAY_SIZE(templ), nullptr);
-  }
-
   struct Endpoint {
     bool init(const HpkeVector& vec, const std::vector<uint8_t>& sk_data) {
       ScopedPK11SlotInfo slot(PK11_GetInternalSlot());
@@ -898,8 +898,9 @@ class WycheproofHpke : public HpkeTest, public ::testing::Test {
   }
 
   void RunFile(const std::string& name, const std::string& schema,
-               const std::string& type, const CaseRunner& run_case) {
-    WycheproofHeader(name, "HPKE", schema, [&](JsonReader& r) {
+               const std::string& type, const CaseRunner& run_case,
+               const std::string& dir = "source_vectors") {
+    auto group_handler = [&](JsonReader& r) {
       WycheproofHpkeGroup group = {};
       std::vector<WycheproofHpkeCase> tests;
       while (r.NextItem()) {
@@ -939,7 +940,8 @@ class WycheproofHpke : public HpkeTest, public ::testing::Test {
         SCOPED_TRACE(t.id);
         run_case(group, t);
       }
-    });
+    };
+    WycheproofHeader(name, "HPKE", schema, group_handler, dir);
   }
 
   ScopedSECKEYPrivateKey ImportPrivateKey(HpkeKemId kem,
@@ -947,6 +949,9 @@ class WycheproofHpke : public HpkeTest, public ::testing::Test {
                                           const std::vector<uint8_t>& pk) {
     ScopedPK11SlotInfo slot(PK11_GetInternalSlot());
     EXPECT_TRUE(slot);
+    if (kem == HpkeKemMlkem768X25519) {
+      return ScopedSECKEYPrivateKey(ImportCompKemPrivateKey(slot, sk));
+    }
     std::vector<uint8_t> der = HpkeVector::EncodePrivateKey(kem, sk, pk);
     SECItem item = {siBuffer, der.data(),
                     static_cast<unsigned int>(der.size())};
@@ -1031,6 +1036,21 @@ class WycheproofHpke : public HpkeTest, public ::testing::Test {
     }
   }
 
+  void RoundTrip(const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t,
+                 const ScopedHpkeContext& sender) {
+    std::vector<uint8_t> sealed;
+    Seal(sender, t.aad, t.pt, &sealed);
+    const SECItem* enc = PK11_HPKE_GetEncapPubKey(sender.get());
+    ASSERT_NE(nullptr, enc);
+    WycheproofHpkeCase rt = t;
+    rt.enc.assign(enc->data, enc->data + enc->len);
+    ScopedHpkeContext receiver;
+    ASSERT_TRUE(SetupReceiver(g, rt, &receiver));
+    std::vector<uint8_t> opened;
+    ASSERT_TRUE(TryOpen(receiver, t.aad, sealed, &opened));
+    EXPECT_EQ(t.pt, opened);
+  }
+
   void RunEncap(const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
     ScopedHpkeContext cx = NewContext(g);
     ASSERT_TRUE(cx);
@@ -1062,6 +1082,9 @@ class WycheproofHpke : public HpkeTest, public ::testing::Test {
     }
     EXPECT_TRUE(t.valid || t.acceptable);
     if (!deterministic) {
+      if (t.valid && !t.skRm.empty() && CanImportPrivateKey(g.kem)) {
+        RoundTrip(g, t, cx);
+      }
       return;
     }
     CheckEquality(t.enc,
@@ -1092,6 +1115,42 @@ TEST_F(WycheproofHpke, X25519Sequence) {
           [this](const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
             RunSequence(g, t);
           });
+}
+
+TEST_F(WycheproofHpke, MlKem768X25519Decrypt) {
+  if (!CanImportPrivateKey(HpkeKemMlkem768X25519)) {
+    GTEST_SKIP() << "FIPS tokens take no raw private key templates";
+  }
+  RunFile(
+      "hpke_mlkem768_x25519_decrypt", "hpke_decrypt_test_schema.json",
+      "HpkeTest",
+      [this](const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+        RunDecrypt(g, t);
+      },
+      "nss_vectors");
+}
+
+TEST_F(WycheproofHpke, MlKem768X25519Encap) {
+  RunFile(
+      "hpke_mlkem768_x25519_encap", "hpke_encap_test_schema.json",
+      "HpkeEncapTest",
+      [this](const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+        RunEncap(g, t);
+      },
+      "nss_vectors");
+}
+
+TEST_F(WycheproofHpke, MlKem768X25519Sequence) {
+  if (!CanImportPrivateKey(HpkeKemMlkem768X25519)) {
+    GTEST_SKIP() << "FIPS tokens take no raw private key templates";
+  }
+  RunFile(
+      "hpke_mlkem768_x25519_sequence", "hpke_sequence_test_schema.json",
+      "HpkeSequenceTest",
+      [this](const WycheproofHpkeGroup& g, const WycheproofHpkeCase& t) {
+        RunSequence(g, t);
+      },
+      "nss_vectors");
 }
 
 class ModeParameterizedTest

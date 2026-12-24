@@ -13,12 +13,17 @@ gtest binary. Without `-s` these tests fail with "error opening vectors".
 
 ## Provenance
 
+The HPKE files are machine generated, with an independent Python reference
+validated against `draft-ietf-hpke-pq` and the CFRG MLKEM768+X25519 vectors.
+The generator is not part of this repository.
+
 The `cfrg-*` and `lamps-*` files hold known answers transcribed from
 specifications. The LAMPS file omits the certificate and PKCS #8 encodings of
 the source vector.
 
 | Files | Source | Read by |
 | --- | --- | --- |
+| `hpke_mlkem768_x25519_{decrypt,encap,sequence}` | generated | `pk11_gtest/pk11_hpke_unittest.cc` |
 | `cfrg-mlkem768-x25519` | `draft-irtf-cfrg-concrete-hybrid-kems-03`, Appendix A.2 | `pk11_gtest/pk11_compkem_unittest.cc` |
 | `lamps-mlkem768-x25519` | `draft-ietf-lamps-pq-composite-kem-24`, Appendix G | `pk11_gtest/pk11_compkem_unittest.cc` |
 
