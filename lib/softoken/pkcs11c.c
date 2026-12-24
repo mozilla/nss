@@ -40,6 +40,7 @@
 #include "secerr.h"
 #include "kem.h"
 #include "kyber.h"
+#include "compkem.h"
 
 #include "prprf.h"
 #include "prenv.h"
@@ -5827,6 +5828,7 @@ sftk_PairwiseConsistencyCheck(CK_SESSION_HANDLE hSession, SFTKSlot *slot,
 #endif
         case CKK_NSS_KYBER:
         case CKK_NSS_ML_KEM:
+        case CKK_COMP_KEM:
             /* these aren't FIPS. we use them to generate keys without a
              * pairwise consistency check */
             return CKR_OK;
@@ -6905,6 +6907,69 @@ NSC_GenerateKeyPair(CK_SESSION_HANDLE hSession,
             PORT_SafeZero(&mldsaPriv, sizeof(mldsaPriv));
             PORT_SafeZero(&mldsaPub, sizeof(mldsaPub));
             break;
+
+        case CKM_COMP_KEM_KEY_PAIR_GEN: {
+            key_type = CKK_COMP_KEM;
+
+            unsigned char compSeedBuf[COMP_KEM_SEED_BYTES];
+            SECItem compSeed = { siBuffer, compSeedBuf, sizeof(compSeedBuf) };
+            SECItem compValue = { siBuffer, NULL, 0 };
+            SECItem compPubKey = { siBuffer, NULL, 0 };
+            if (RNG_GenerateGlobalRandomBytes(compSeedBuf,
+                                              sizeof(compSeedBuf)) !=
+                SECSuccess) {
+                crv = sftk_MapCryptError(PORT_GetError());
+                goto comp_kem_done;
+            }
+            crv = sftk_comp_kem_SeedToValue(genParamSet, &compSeed,
+                                            &compValue);
+            if (crv != CKR_OK) {
+                goto comp_kem_done;
+            }
+            crv = sftk_comp_kem_PubKeyFromValue(genParamSet, &compValue,
+                                                &compPubKey);
+            if (crv != CKR_OK) {
+                goto comp_kem_done;
+            }
+
+            crv = sftk_forceAttribute(publicKey, CKA_VALUE,
+                                      sftk_item_expand(&compPubKey));
+            if (crv != CKR_OK) {
+                goto comp_kem_done;
+            }
+            crv = sftk_forceAttribute(publicKey, CKA_PARAMETER_SET,
+                                      &genParamSet,
+                                      sizeof(CK_COMP_KEM_PARAMETER_SET_TYPE));
+            if (crv != CKR_OK) {
+                goto comp_kem_done;
+            }
+            crv = sftk_forceAttribute(privateKey, CKA_VALUE,
+                                      sftk_item_expand(&compValue));
+            if (crv != CKR_OK) {
+                goto comp_kem_done;
+            }
+            crv = sftk_forceAttribute(privateKey, CKA_SEED,
+                                      sftk_item_expand(&compSeed));
+            if (crv != CKR_OK) {
+                goto comp_kem_done;
+            }
+            /* pseudo attribute that says the seed came with the key
+             * so don't try to regenerate the key in handleObject.
+             * it will be removed before the object sees the light of
+             * day. */
+            crv = sftk_forceAttribute(privateKey, CKA_NSS_SEED_OK, NULL, 0);
+            if (crv != CKR_OK) {
+                goto comp_kem_done;
+            }
+            crv = sftk_forceAttribute(privateKey, CKA_PARAMETER_SET,
+                                      &genParamSet,
+                                      sizeof(CK_COMP_KEM_PARAMETER_SET_TYPE));
+        comp_kem_done:
+            PORT_SafeZero(compSeedBuf, sizeof(compSeedBuf));
+            SECITEM_ZfreeItem(&compValue, PR_FALSE);
+            SECITEM_ZfreeItem(&compPubKey, PR_FALSE);
+            break;
+        }
 
         case CKM_EC_MONTGOMERY_KEY_PAIR_GEN:
         case CKM_EC_EDWARDS_KEY_PAIR_GEN:
@@ -9046,6 +9111,11 @@ NSC_DeriveKey(CK_SESSION_HANDLE hSession,
 
             crv = sftk_GetULongAttribute(sourceKey, CKA_KEY_TYPE, &keyType);
             if (crv != CKR_OK) {
+                break;
+            }
+
+            if (keyType == CKK_COMP_KEM) {
+                crv = sftk_comp_kem_PutPubKey(key, sourceKey);
                 break;
             }
 

@@ -40,6 +40,7 @@
 #include "secasn1.h"
 #include "secerr.h"
 #include "lgglue.h"
+#include "compkem.h"
 #include "kem.h"
 #include "kyber.h"
 
@@ -688,6 +689,8 @@ static const struct mechanismList mechanisms[] = {
     { CKM_ML_KEM, { KYBER768_PUBLIC_KEY_BYTES, MLKEM1024_PUBLIC_KEY_BYTES, CKF_KEM }, PR_TRUE },
     { CKM_ML_DSA_KEY_PAIR_GEN, { ML_DSA_44_PUBLICKEY_LEN, ML_DSA_87_PUBLICKEY_LEN, CKF_GENERATE }, PR_TRUE },
     { CKM_ML_DSA, { ML_DSA_44_PUBLICKEY_LEN, ML_DSA_87_PUBLICKEY_LEN, CKF_SN_VR }, PR_TRUE },
+    { CKM_COMP_KEM_KEY_PAIR_GEN, { MLKEM768X25519_PUBLIC_KEY_BYTES, MLKEM768X25519_PUBLIC_KEY_BYTES, CKF_GENERATE_KEY_PAIR }, PR_TRUE },
+    { CKM_COMP_KEM, { MLKEM768X25519_PUBLIC_KEY_BYTES, MLKEM768X25519_PUBLIC_KEY_BYTES, CKF_KEM }, PR_TRUE },
 };
 static const CK_ULONG mechanismCount = sizeof(mechanisms) / sizeof(mechanisms[0]);
 
@@ -1120,6 +1123,29 @@ sftk_verifyECParams(SFTKObject *object, CK_KEY_TYPE key_type)
 }
 
 /*
+ * Require an attribute to be exactly len bytes long.  sftk_ConstrainAttribute
+ * is not usable for this: it measures integer magnitude via
+ * sftk_GetLengthInBits, so a value with a leading zero byte would appear
+ * short.  Fixed-size opaque values such as KEM keys need a plain length check.
+ */
+static CK_RV
+sftk_RequireAttributeLength(SFTKObject *object, CK_ATTRIBUTE_TYPE type,
+                            unsigned int len)
+{
+    SFTKAttribute *attribute = sftk_FindAttribute(object, type);
+    CK_RV crv = CKR_OK;
+
+    if (attribute == NULL) {
+        return CKR_TEMPLATE_INCOMPLETE;
+    }
+    if (attribute->attrib.ulValueLen != len) {
+        crv = CKR_ATTRIBUTE_VALUE_INVALID;
+    }
+    sftk_FreeAttribute(attribute);
+    return crv;
+}
+
+/*
  * check the consistancy and initialize a Public Key Object
  */
 static CK_RV
@@ -1228,6 +1254,25 @@ sftk_handlePublicKeyObject(SFTKSession *session, SFTKObject *object,
             }
             verify = CK_TRUE;
             break;
+        case CKK_COMP_KEM: {
+            crv = sftk_GetULongAttribute(object, CKA_PARAMETER_SET,
+                                         &paramSet);
+            if (crv != CKR_OK) {
+                return CKR_TEMPLATE_INCOMPLETE;
+            }
+            unsigned int pubKeyLen = sftk_comp_kem_PubKeyLen(paramSet);
+            if (pubKeyLen == 0) {
+                return CKR_PARAMETER_SET_NOT_SUPPORTED;
+            }
+            /* The encapsulation key is a fixed-length concatenation of its
+             * two components, so require exactly that length. */
+            crv = sftk_RequireAttributeLength(object, CKA_VALUE, pubKeyLen);
+            if (crv != CKR_OK) {
+                return crv;
+            }
+            encapsulate = CK_TRUE;
+            break;
+        }
         default:
             return CKR_ATTRIBUTE_VALUE_INVALID;
     }
@@ -1256,11 +1301,16 @@ sftk_handlePublicKeyObject(SFTKSession *session, SFTKObject *object,
                                 sizeof(CK_BBOOL));
     if (crv != CKR_OK)
         return crv;
-    object->objectInfo = sftk_GetPubKey(object, key_type, &crv);
-    if (object->objectInfo == NULL) {
-        return crv;
+    /* The hybrid KEMs have no NSSLOWKEYPublicKey representation: there is no
+     * SPKI or PKCS #8 encoding defined for them here, and nothing needs one.
+     * Everything they do reads CKA_VALUE directly. */
+    if (key_type != CKK_COMP_KEM) {
+        object->objectInfo = sftk_GetPubKey(object, key_type, &crv);
+        if (object->objectInfo == NULL) {
+            return crv;
+        }
+        object->infoFree = SFTKFree_nsslowkey_DestroyPublicKey;
     }
-    object->infoFree = SFTKFree_nsslowkey_DestroyPublicKey;
 
     /* Check that an imported EC key is valid */
     if (key_type == CKK_EC || key_type == CKK_EC_EDWARDS || key_type == CKK_EC_MONTGOMERY) {
@@ -1473,15 +1523,13 @@ sftk_handlePrivateKeyObject(SFTKSession *session, SFTKObject *object, CK_KEY_TYP
                     return crv;
                 }
             }
-
             KyberParams kyberParams = sftk_kyber_PK11ParamToInternal(paramSet);
             if (kyberParams == params_kyber_invalid) {
                 return CKR_ATTRIBUTE_VALUE_INVALID;
             }
-            /*
-             * if we have a seedm deal with making sure CKA_SEED and
-             * CKA_VALUE are consistant. We skip this step if the CKA_SEED and
-             * CKA_VALUE were generated together by us. */
+
+            /* If a seed exists, ensure CKA_SEED and CKA_VALUE are consistent.
+             * Populate CKA_VALUE as necessary.  Skip if we generated them. */
             if (sftk_hasAttribute(object, CKA_SEED)) {
                 PRBool seedOK = sftk_hasAttribute(object, CKA_NSS_SEED_OK);
                 SFTKAttribute *seedAttribute = sftk_FindAttribute(object,
@@ -1562,10 +1610,9 @@ sftk_handlePrivateKeyObject(SFTKSession *session, SFTKObject *object, CK_KEY_TYP
             if (sftk_MLDSAGetSigLen(paramSet) == 0) {
                 return CKR_ATTRIBUTE_VALUE_INVALID;
             }
-            /*
-             * if we have a seed deal with making sure seed and
-             * CKA_VALUE . We skip this step if the SEED and VALUE
-             * was generated together by us. */
+
+            /* If a seed exists, ensure CKA_SEED and CKA_VALUE are consistent.
+             * Populate CKA_VALUE as necessary.  Skip if we generated them. */
             if (sftk_hasAttribute(object, CKA_SEED)) {
                 PRBool seedOK = sftk_hasAttribute(object, CKA_NSS_SEED_OK);
                 SFTKAttribute *seedAttribute = sftk_FindAttribute(object,
@@ -1592,8 +1639,7 @@ sftk_handlePrivateKeyObject(SFTKSession *session, SFTKObject *object, CK_KEY_TYP
                                                       privKey.keyVal,
                                                       privKey.keyValLen);
                         } else {
-                            /* we have the value, so we must need to
-                             * verify it */
+                            /* CKA_VALUE exists; check it. */
                             PORT_Assert(!seedOK);
                             if ((privKey.keyValLen != valueLen) ||
                                 (PORT_Memcmp(valueAttribute->attrib.pValue,
@@ -1620,6 +1666,69 @@ sftk_handlePrivateKeyObject(SFTKSession *session, SFTKObject *object, CK_KEY_TYP
             }
             sign = CK_TRUE;
             break;
+
+        case CKK_COMP_KEM: {
+            crv = sftk_GetULongAttribute(object, CKA_PARAMETER_SET,
+                                         &paramSet);
+            if (crv != CKR_OK) {
+                return CKR_TEMPLATE_INCOMPLETE;
+            }
+            unsigned int privKeyLen = sftk_comp_kem_PrivKeyLen(paramSet);
+            if (privKeyLen == 0) {
+                return CKR_PARAMETER_SET_NOT_SUPPORTED;
+            }
+
+            /* If a seed exists, ensure CKA_SEED and CKA_VALUE are consistent.
+             * Populate CKA_VALUE as necessary.  Skip if we generated them. */
+            if (sftk_hasAttribute(object, CKA_SEED)) {
+                PRBool seedOK = sftk_hasAttribute(object, CKA_NSS_SEED_OK);
+                SFTKAttribute *seedAttr = sftk_FindAttribute(object, CKA_SEED);
+                PORT_Assert(seedAttr);
+                crv = CKR_OK;
+                if (seedAttr->attrib.ulValueLen != 0) {
+                    SFTKAttribute *valueAttr = sftk_FindAttribute(object, CKA_VALUE);
+                    CK_ULONG valueLen = valueAttr ? valueAttr->attrib.ulValueLen : 0;
+                    if (!seedOK || valueLen == 0) {
+                        SECItem seed = { siBuffer, seedAttr->attrib.pValue,
+                                         (unsigned int)seedAttr->attrib.ulValueLen };
+                        SECItem value = { siBuffer, NULL, 0 };
+                        crv = sftk_comp_kem_SeedToValue(paramSet, &seed,
+                                                        &value);
+                        if (crv == CKR_OK && valueLen == 0) {
+                            crv = sftk_forceAttribute(object, CKA_VALUE,
+                                                      sftk_item_expand(&value));
+                        } else if (crv == CKR_OK) {
+                            /* CKA_VALUE exists; check it. */
+                            PORT_Assert(!seedOK);
+                            if ((value.len != valueLen) ||
+                                (NSS_SecureMemcmp(valueAttr->attrib.pValue,
+                                                  value.data, valueLen) != 0)) {
+                                crv = CKR_ATTRIBUTE_VALUE_INVALID;
+                            }
+                        }
+                        SECITEM_ZfreeItem(&value, PR_FALSE);
+                    }
+                    if (valueAttr)
+                        sftk_FreeAttribute(valueAttr);
+                }
+                sftk_FreeAttribute(seedAttr);
+                if (crv != CKR_OK) {
+                    return crv;
+                }
+            }
+            sftk_DeleteAttributeType(object, CKA_NSS_SEED_OK);
+
+            crv = sftk_RequireAttributeLength(object, CKA_VALUE, privKeyLen);
+            if (crv != CKR_OK) {
+                return crv;
+            }
+
+            decapsulate = CK_TRUE;
+            /* No NSSLOWKEYPrivateKey representation; see the public key
+             * handler. */
+            createObjectInfo = PR_FALSE;
+            break;
+        }
 
         default:
             return CKR_ATTRIBUTE_VALUE_INVALID;

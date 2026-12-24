@@ -1723,6 +1723,12 @@ static const CK_ATTRIBUTE_TYPE mlkemPubKeyAttrs[] = {
 };
 static const CK_ULONG mlkemPubKeyAttrsCount = PR_ARRAY_SIZE(mlkemPubKeyAttrs);
 
+static const CK_ATTRIBUTE_TYPE compKemPubKeyAttrs[] = {
+    CKA_PARAMETER_SET, CKA_VALUE
+};
+static const CK_ULONG compKemPubKeyAttrsCount =
+    PR_ARRAY_SIZE(compKemPubKeyAttrs);
+
 static const CK_ATTRIBUTE_TYPE commonPrivKeyAttrs[] = {
     CKA_DECRYPT, CKA_SIGN, CKA_SIGN_RECOVER, CKA_UNWRAP, CKA_SUBJECT,
     CKA_SENSITIVE, CKA_EXTRACTABLE, CKA_NSS_DB, CKA_PUBLIC_KEY_INFO
@@ -1763,6 +1769,12 @@ static const CK_ATTRIBUTE_TYPE mlkemPrivKeyAttrs[] = {
     CKA_PARAMETER_SET, CKA_NSS_PARAMETER_SET, CKA_VALUE, CKA_SEED
 };
 static const CK_ULONG mlkemPrivKeyAttrsCount = PR_ARRAY_SIZE(mlkemPrivKeyAttrs);
+
+static const CK_ATTRIBUTE_TYPE compKemPrivKeyAttrs[] = {
+    CKA_PARAMETER_SET, CKA_VALUE, CKA_SEED
+};
+static const CK_ULONG compKemPrivKeyAttrsCount =
+    PR_ARRAY_SIZE(compKemPrivKeyAttrs);
 
 static const CK_ATTRIBUTE_TYPE certAttrs[] = {
     CKA_CERTIFICATE_TYPE, CKA_VALUE, CKA_SUBJECT, CKA_ISSUER, CKA_SERIAL_NUMBER
@@ -1882,6 +1894,11 @@ stfk_CopyTokenPrivateKey(SFTKObject *destObject, SFTKTokenObject *src_to)
             crv = stfk_CopyTokenAttributes(destObject, src_to, mlkemPrivKeyAttrs,
                                            mlkemPrivKeyAttrsCount);
             break;
+        case CKK_COMP_KEM:
+            crv = stfk_CopyTokenAttributes(destObject, src_to,
+                                           compKemPrivKeyAttrs,
+                                           compKemPrivKeyAttrsCount);
+            break;
         case CKK_DH:
             crv = stfk_CopyTokenAttributes(destObject, src_to, dhPrivKeyAttrs,
                                            dhPrivKeyAttrsCount);
@@ -1952,6 +1969,11 @@ stfk_CopyTokenPublicKey(SFTKObject *destObject, SFTKTokenObject *src_to)
         case CKK_ML_KEM:
             crv = stfk_CopyTokenAttributes(destObject, src_to, mlkemPubKeyAttrs,
                                            mlkemPubKeyAttrsCount);
+            break;
+        case CKK_COMP_KEM:
+            crv = stfk_CopyTokenAttributes(destObject, src_to,
+                                           compKemPubKeyAttrs,
+                                           compKemPubKeyAttrsCount);
             break;
         case CKK_DH:
             crv = stfk_CopyTokenAttributes(destObject, src_to, dhPubKeyAttrs,
@@ -3839,6 +3861,8 @@ sftk_CheckMechanismLengths(const CK_MECHANISM *pMechanism)
         case CKM_NSS_ML_KEM:
         case CKM_ML_KEM_KEY_PAIR_GEN:
         case CKM_ML_KEM:
+        case CKM_COMP_KEM_KEY_PAIR_GEN:
+        case CKM_COMP_KEM:
         case CKM_ML_DSA_KEY_PAIR_GEN:
         case CKM_NSS_PUB_FROM_PRIV:
             break;
