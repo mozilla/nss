@@ -1188,6 +1188,10 @@ tls13_ChInnerAppendExtension(sslSocket *ss, PRUint16 extensionType,
 
         PRBool append = (*hook->writer)(ss->fd, ssl_hs_client_hello,
                                         buf, &len, sizeof(buf), hook->writerArg);
+        if (len > sizeof(buf)) {
+            PORT_SetError(SEC_ERROR_APPLICATION_CALLBACK_ERROR);
+            return SECFailure;
+        }
         called[(*nCalled)++] = extensionType;
         if (!append) {
             /* This extension is not going to appear in CHInner. */
@@ -1261,6 +1265,10 @@ tls13_ChInnerAdditionalExtensionWriters(sslSocket *ss, const PRUint16 *called,
         unsigned int len = 0;
         PRBool append = (*hook->writer)(ss->fd, ssl_hs_client_hello,
                                         buf, &len, sizeof(buf), hook->writerArg);
+        if (len > sizeof(buf)) {
+            PORT_SetError(SEC_ERROR_APPLICATION_CALLBACK_ERROR);
+            return SECFailure;
+        }
         if (!append) {
             continue;
         }

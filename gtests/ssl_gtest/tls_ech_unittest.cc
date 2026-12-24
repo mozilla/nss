@@ -2938,6 +2938,58 @@ TEST_F(TlsConnectStreamTls13Ech, EchCustomExtensionWriterCompressAllInnerOnly) {
   ASSERT_TRUE(echXtnLen > 1024 && echXtnLen < 2048);
 }
 
+// These don't overrun the buffer, but they say that they do for CHInner.
+static PRBool InnerOverrunExtensionWriter(PRFileDesc* fd,
+                                          SSLHandshakeType message,
+                                          PRUint8* data, unsigned int* len,
+                                          unsigned int maxLen, void* arg) {
+  *len = (message == ssl_hs_client_hello) ? maxLen + 1 : 0;
+  return true;
+}
+
+static PRBool InnerOnlyOverrunExtensionWriter(PRFileDesc* fd,
+                                              SSLHandshakeType message,
+                                              PRUint8* data, unsigned int* len,
+                                              unsigned int maxLen, void* arg) {
+  if (message == ssl_hs_client_hello) {
+    *len = maxLen + 1;
+    return true;
+  }
+  return false;
+}
+
+TEST_F(TlsConnectStreamTls13Ech, EchCustomExtensionWriterOverrun) {
+  EnsureTlsSetup();
+  SetupEch(client_, server_);
+
+  EXPECT_EQ(SECSuccess,
+            SSL_InstallExtensionHooks(client_->ssl_fd(), 62028,
+                                      InnerOverrunExtensionWriter, nullptr,
+                                      NoopExtensionHandler, nullptr));
+  EXPECT_EQ(SECSuccess,
+            SSL_CallExtensionWriterOnEchInner(client_->ssl_fd(), true));
+
+  client_->StartConnect();
+  client_->Handshake();
+  client_->CheckErrorCode(SEC_ERROR_APPLICATION_CALLBACK_ERROR);
+}
+
+TEST_F(TlsConnectStreamTls13Ech, EchCustomExtensionWriterInnerOnlyOverrun) {
+  EnsureTlsSetup();
+  SetupEch(client_, server_);
+
+  EXPECT_EQ(SECSuccess,
+            SSL_InstallExtensionHooks(client_->ssl_fd(), 62028,
+                                      InnerOnlyOverrunExtensionWriter, nullptr,
+                                      NoopExtensionHandler, nullptr));
+  EXPECT_EQ(SECSuccess,
+            SSL_CallExtensionWriterOnEchInner(client_->ssl_fd(), true));
+
+  client_->StartConnect();
+  client_->Handshake();
+  client_->CheckErrorCode(SEC_ERROR_APPLICATION_CALLBACK_ERROR);
+}
+
 TEST_F(TlsConnectStreamTls13Ech, EchAcceptCustomXtn) {
   EnsureTlsSetup();
   SetupEch(client_, server_);
