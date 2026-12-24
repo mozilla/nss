@@ -14,9 +14,9 @@
           'files': [
             'base64.h',
             'ciferfam.h',
+            'compkem.h',
             'eccutil.h',
             'hasht.h',
-            'ml_dsat.h',
             'kyber.h',
             'ml_dsat.h',
             'nssb64.h',

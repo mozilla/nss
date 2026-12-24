@@ -7,13 +7,14 @@ CORE_DEPTH = ../..
 EXPORTS = \
 	base64.h \
 	ciferfam.h \
+	compkem.h \
 	eccutil.h \
 	hasht.h \
 	kyber.h \
 	ml_dsat.h \
 	nssb64.h \
 	nssb64t.h \
-        nsshash.h \
+	nsshash.h \
 	nsslocks.h \
 	nssilock.h \
 	nssilckt.h \
@@ -48,7 +49,7 @@ EXPORTS = \
 	$(NULL)
 
 PRIVATE_EXPORTS = \
-        verref.h \
+	verref.h \
 	templates.c \
 	$(NULL)
 
