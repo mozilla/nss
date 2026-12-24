@@ -4,11 +4,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include <functional>
 #include <memory>
 #include "gtest/gtest.h"
 #include "json_reader.h"
 #include "nss.h"
 #include "nss_scoped_ptrs.h"
+#include "compkem.h"
 #include "pk11hpke.h"
 #include "pk11pub.h"
 #include "secerr.h"
@@ -83,6 +85,17 @@ SECOidTag GetKemOid(HpkeKemId kem) {
   }
 }
 
+// A FIPS token only makes sensitive keys.
+static PK11AttrFlags KeySensitivity() {
+  return PK11_IsFIPS() ? PK11_ATTR_SENSITIVE : PK11_ATTR_INSENSITIVE;
+}
+
+// The hybrid KEMs have no PKCS #8 form, and a FIPS token takes no raw
+// private key templates, so there is no way to import one there.
+static bool CanImportPrivateKey(HpkeKemId kem) {
+  return !(PK11_IsFIPS() && kem == HpkeKemMlkem768X25519);
+}
+
 bool GenerateKeyPair(ScopedSECKEYPublicKey& pub_key,
                      ScopedSECKEYPrivateKey& priv_key,
                      HpkeKemId kem = HpkeDhKemX25519Sha256,
@@ -92,6 +105,23 @@ bool GenerateKeyPair(ScopedSECKEYPublicKey& pub_key,
   if (!slot) {
     ADD_FAILURE() << "Couldn't get slot";
     return false;
+  }
+
+  if (kem == HpkeKemMlkem768X25519) {
+    CK_COMP_KEM_PARAMETER_SET_TYPE param_set = CKP_COMP_KEM_MLKEM768_X25519;
+    SECKEYPublicKey* comp_pub = nullptr;
+    SECKEYPrivateKey* comp_priv = PK11_GenerateKeyPairWithOpFlags(
+        slot.get(), CKM_COMP_KEM_KEY_PAIR_GEN, &param_set, &comp_pub,
+        PK11_ATTR_SESSION | PK11_ATTR_PUBLIC | KeySensitivity(),
+        CKF_ENCAPSULATE | CKF_DECAPSULATE, CKF_ENCAPSULATE | CKF_DECAPSULATE,
+        nullptr);
+    if (!comp_priv || !comp_pub) {
+      ADD_FAILURE() << "hybrid KEM keygen failed: " << PORT_GetError();
+      return false;
+    }
+    pub_key.reset(comp_pub);
+    priv_key.reset(comp_priv);
+    return true;
   }
 
   unsigned char param_buf[65];
@@ -344,8 +374,8 @@ struct HpkeVector {
   HpkeKdfId kdf_id;
   HpkeAeadId aead_id;
   std::vector<uint8_t> info;
-  std::vector<uint8_t> pkcs8_e;
-  std::vector<uint8_t> pkcs8_r;
+  std::vector<uint8_t> priv_e;
+  std::vector<uint8_t> priv_r;
   std::vector<uint8_t> psk;
   std::vector<uint8_t> psk_id;
   std::vector<uint8_t> enc;
@@ -358,10 +388,17 @@ struct HpkeVector {
    * deterministically. Those are validated via the receiver (decap) flow. */
   bool has_sender_keys;
 
-  static std::vector<uint8_t> Pkcs8(HpkeKemId kem,
-                                    const std::vector<uint8_t>& sk,
-                                    const std::vector<uint8_t>& pk) {
+  /* Serialize a private key in whatever form its KEM's import path takes:
+   * a DER PrivateKeyInfo for the DH-KEMs, and for the hybrid KEMs the bare
+   * seed, since they have no PKCS #8 encoding. */
+  static std::vector<uint8_t> EncodePrivateKey(HpkeKemId kem,
+                                               const std::vector<uint8_t>& sk,
+                                               const std::vector<uint8_t>& pk) {
     std::vector<uint8_t> v;
+    if (kem == HpkeKemMlkem768X25519) {
+      EXPECT_EQ(COMP_KEM_SEED_BYTES, sk.size());
+      return sk;
+    }
     switch (kem) {
       case HpkeDhKemX25519Sha256:
         EXPECT_EQ(32U, sk.size());
@@ -535,9 +572,9 @@ struct HpkeVector {
       vec.test_id = test_id;
       vec.has_sender_keys = !sk_e.empty() && !pk_e.empty();
       if (vec.has_sender_keys) {
-        vec.pkcs8_e = HpkeVector::Pkcs8(vec.kem_id, sk_e, pk_e);
+        vec.priv_e = HpkeVector::EncodePrivateKey(vec.kem_id, sk_e, pk_e);
       }
-      vec.pkcs8_r = HpkeVector::Pkcs8(vec.kem_id, sk_r, pk_r);
+      vec.priv_r = HpkeVector::EncodePrivateKey(vec.kem_id, sk_r, pk_r);
       all_tests.push_back(vec);
     }
 
@@ -579,13 +616,20 @@ class TestVectors : public HpkeTest, public ::testing::Test {
 
       cx_ = Endpoint::MakeContext(slot, vec);
 
-      SECItem item = {siBuffer, toUcharPtr(sk_data.data()),
-                      static_cast<unsigned int>(sk_data.size())};
       SECKEYPrivateKey* sk = nullptr;
-      SECStatus rv = nss_test::ImportDERPrivateKeyInfoAndReturnKey(
-          slot.get(), &item, nullptr, nullptr, false, false, KU_ALL, &sk,
-          nullptr);
-      if (rv != SECSuccess) {
+      if (vec.kem_id == HpkeKemMlkem768X25519) {
+        sk = ImportCompKemPrivateKey(slot, sk_data);
+      } else {
+        SECItem item = {siBuffer, toUcharPtr(sk_data.data()),
+                        static_cast<unsigned int>(sk_data.size())};
+        SECStatus rv = nss_test::ImportDERPrivateKeyInfoAndReturnKey(
+            slot.get(), &item, nullptr, nullptr, false, false, KU_ALL, &sk,
+            nullptr);
+        if (rv != SECSuccess) {
+          sk = nullptr;
+        }
+      }
+      if (!sk) {
         ADD_FAILURE() << "Failed to import secret";
         return false;
       }
@@ -715,13 +759,14 @@ class TestVectors : public HpkeTest, public ::testing::Test {
   }
 
   void RunTestVector(const HpkeVector& vec) {
+    SCOPED_TRACE(vec.test_id);
     Endpoint receiver;
-    ASSERT_TRUE(receiver.init(vec, vec.pkcs8_r));
+    ASSERT_TRUE(receiver.init(vec, vec.priv_r));
 
     if (vec.has_sender_keys) {
       /* Full sender + receiver flow, including deterministic enc. */
       Endpoint sender;
-      ASSERT_TRUE(sender.init(vec, vec.pkcs8_e));
+      ASSERT_TRUE(sender.init(vec, vec.priv_e));
       SetupSenderReceiver(vec, sender, receiver);
       TestEncryptions(vec, sender, receiver);
       TestExports(vec, sender, receiver);
@@ -736,11 +781,29 @@ class TestVectors : public HpkeTest, public ::testing::Test {
 };
 
 TEST_F(TestVectors, HpkeVectors) {
-  for (const char* file : {"/hpke-vectors.json", "/hpke-vectors-decap.json"}) {
-    JsonReader r(::g_source_dir + file);
+  /* Vectors for suites this build does not support are dropped silently,
+   * so each file has a count of how many should run. Update these
+   * when a KEM, KDF or AEAD is added. */
+  static const struct {
+    const char* file;
+    size_t expected;
+  } kFiles[] = {
+      {"/hpke-vectors.json", 24},       // from RFC 9180
+      {"/hpke-vectors-decap.json", 6},  // from draft-ietf-hpke-hpke
+      {"/hpke-vectors-pq.json", 1},     // from draft-ietf-hpke-pq
+  };
+
+  for (const auto& f : kFiles) {
+    SCOPED_TRACE(f.file);
+    JsonReader r(::g_source_dir + f.file);
     auto all_tests = HpkeVector::Read(r);
+    EXPECT_EQ(f.expected, all_tests.size())
+        << "unexpected number of usable vectors in " << f.file;
     for (auto& vec : all_tests) {
-      std::cout << "HPKE vector " << file << " " << vec.test_id << std::endl;
+      if (!CanImportPrivateKey(vec.kem_id)) {
+        continue;
+      }
+      std::cout << "HPKE vector " << f.file << " " << vec.test_id << std::endl;
       RunTestVector(vec);
     }
   }
@@ -753,7 +816,8 @@ class ModeParameterizedTest
 
 static const HpkeModeId kHpkeModesAll[] = {HpkeModeBase, HpkeModePsk};
 static const HpkeKemId kHpkeKemIdsAll[] = {
-    HpkeDhKemX25519Sha256, HpkeDhKemP256Sha256, HpkeDhKemP384Sha384};
+    HpkeDhKemX25519Sha256, HpkeDhKemP256Sha256, HpkeDhKemP384Sha384,
+    HpkeKemMlkem768X25519};
 static const HpkeKdfId kHpkeKdfIdsAll[] = {HpkeKdfHkdfSha256, HpkeKdfHkdfSha384,
                                            HpkeKdfHkdfSha512};
 static const HpkeAeadId kHpkeAeadIdsAll[] = {HpkeAeadAes128Gcm,
@@ -783,49 +847,39 @@ TEST_P(ModeParameterizedTest, BadEncapsulatedPubKey) {
   unsigned int len = 0;
   ASSERT_EQ(SECSuccess, PK11_HPKE_Serialize(pub_key.get(), NULL, &len, 0));
   const unsigned int kExtra = 5;
-  std::vector<uint8_t> buf(static_cast<size_t>(len + kExtra));
+  std::vector<uint8_t> buf(len + kExtra, 0);
   SECItem short_encap = {siBuffer, buf.data(), 1};
   SECItem long_encap = {siBuffer, buf.data(), len + kExtra};
 
-  // Decapsulating an empty buffer should fail.
+  // An empty buffer is rejected as a bad argument.
   EXPECT_EQ(SECFailure, PK11_HPKE_Deserialize(sender.get(), empty.data,
                                               empty.len, &tmp_pub_key));
   EXPECT_EQ(SEC_ERROR_INVALID_ARGS, PORT_GetError());
 
-  // Decapsulating anything short will succeed, but the setup will fail.
-  EXPECT_EQ(SECSuccess, PK11_HPKE_Deserialize(sender.get(), short_encap.data,
+  // A serialized public key is a fixed length, so anything else is rejected
+  // when it is parsed rather than surfacing later as a crypto failure.
+  EXPECT_EQ(SECFailure, PK11_HPKE_Deserialize(sender.get(), short_encap.data,
                                               short_encap.len, &tmp_pub_key));
-  ScopedSECKEYPublicKey bad_pub_key(tmp_pub_key);
+  EXPECT_EQ(SEC_ERROR_BAD_KEY, PORT_GetError());
+  EXPECT_EQ(SECFailure, PK11_HPKE_Deserialize(sender.get(), long_encap.data,
+                                              long_encap.len, &tmp_pub_key));
+  EXPECT_EQ(SEC_ERROR_BAD_KEY, PORT_GetError());
 
-  EXPECT_EQ(SECFailure,
-            PK11_HPKE_SetupS(receiver.get(), pub_key.get(), priv_key.get(),
-                             bad_pub_key.get(), &empty));
-  EXPECT_EQ(SEC_ERROR_INVALID_KEY, PORT_GetError());
-
-  // Test the same for a receiver.
+  // The same for a receiver. The reported error depends on the KEM: for a
+  // DH-KEM enc is a public key and is deserialized, whereas for a KEM it is a
+  // ciphertext and only its length is checked.
   EXPECT_EQ(SECFailure, PK11_HPKE_SetupR(sender.get(), pub_key.get(),
                                          priv_key.get(), &empty, &empty));
   EXPECT_EQ(SEC_ERROR_INVALID_ARGS, PORT_GetError());
   EXPECT_EQ(SECFailure, PK11_HPKE_SetupR(sender.get(), pub_key.get(),
                                          priv_key.get(), &short_encap, &empty));
-  EXPECT_EQ(SEC_ERROR_INVALID_KEY, PORT_GetError());
-
-  // Encapsulated key too long
-  EXPECT_EQ(SECSuccess, PK11_HPKE_Deserialize(sender.get(), long_encap.data,
-                                              long_encap.len, &tmp_pub_key));
-  bad_pub_key.reset(tmp_pub_key);
-  EXPECT_EQ(SECFailure,
-            PK11_HPKE_SetupS(receiver.get(), pub_key.get(), priv_key.get(),
-                             bad_pub_key.get(), &empty));
-  // The error handling for DER-encoded keys differs from X25519,
-  // because DER decode is involved; tolerate either error code.
-  EXPECT_TRUE(PORT_GetError() == SEC_ERROR_INVALID_KEY ||
-              PORT_GetError() == SEC_ERROR_INVALID_ARGS);
-
   EXPECT_EQ(SECFailure, PK11_HPKE_SetupR(sender.get(), pub_key.get(),
                                          priv_key.get(), &long_encap, &empty));
-  EXPECT_TRUE(PORT_GetError() == SEC_ERROR_INVALID_KEY ||
-              PORT_GetError() == SEC_ERROR_INVALID_ARGS);
+
+  // A missing recipient public key is an argument error, not a crash.
+  EXPECT_EQ(SECFailure, PK11_HPKE_SetupR(sender.get(), nullptr, priv_key.get(),
+                                         &empty, &empty));
+  EXPECT_EQ(SEC_ERROR_INVALID_ARGS, PORT_GetError());
 }
 
 TEST_P(ModeParameterizedTest, ContextExportImportEncrypt) {
@@ -1031,6 +1085,112 @@ TEST_P(ModeParameterizedTest, EphemeralKeys) {
 }
 
 class HpkeParamsTest : public ::testing::Test {};
+
+// A KEM has no ephemeral key pair to inject: the randomness for encapsulation
+// belongs to the KEM. Supplying one has to be refused rather than ignored.
+TEST_F(HpkeParamsTest, KemRejectsSenderKeyPair) {
+  ScopedHpkeContext sender(
+      PK11_HPKE_NewContext(HpkeKemMlkem768X25519, HpkeKdfHkdfSha256,
+                           HpkeAeadAes128Gcm, nullptr, nullptr));
+  ASSERT_TRUE(sender);
+
+  ScopedSECKEYPublicKey pub_key;
+  ScopedSECKEYPrivateKey priv_key;
+  ASSERT_TRUE(GenerateKeyPair(pub_key, priv_key, HpkeKemMlkem768X25519));
+
+  SECItem empty = {siBuffer, nullptr, 0};
+  EXPECT_EQ(SECFailure,
+            PK11_HPKE_SetupS(sender.get(), pub_key.get(), priv_key.get(),
+                             pub_key.get(), &empty));
+  EXPECT_EQ(SEC_ERROR_INVALID_ARGS, PORT_GetError());
+}
+
+// PK11_HPKE_ValidateKeys checks each key against the KEM, but not that the two
+// keys are a matching pair; that is up to the caller.
+TEST_F(HpkeParamsTest, ValidateKeys) {
+  ScopedSECKEYPublicKey x25519_pub;
+  ScopedSECKEYPrivateKey x25519_priv;
+  ASSERT_TRUE(GenerateKeyPair(x25519_pub, x25519_priv, HpkeDhKemX25519Sha256));
+  ScopedSECKEYPublicKey p256_pub;
+  ScopedSECKEYPrivateKey p256_priv;
+  ASSERT_TRUE(GenerateKeyPair(p256_pub, p256_priv, HpkeDhKemP256Sha256));
+  ScopedSECKEYPublicKey p384_pub;
+  ScopedSECKEYPrivateKey p384_priv;
+  ASSERT_TRUE(GenerateKeyPair(p384_pub, p384_priv, HpkeDhKemP384Sha384));
+  ScopedSECKEYPublicKey comp_pub;
+  ScopedSECKEYPrivateKey comp_priv;
+  ASSERT_TRUE(GenerateKeyPair(comp_pub, comp_priv, HpkeKemMlkem768X25519));
+
+  EXPECT_EQ(SECSuccess,
+            PK11_HPKE_ValidateKeys(HpkeDhKemX25519Sha256, x25519_pub.get(),
+                                   x25519_priv.get()));
+  EXPECT_EQ(SECSuccess, PK11_HPKE_ValidateKeys(HpkeDhKemX25519Sha256,
+                                               x25519_pub.get(), nullptr));
+  EXPECT_EQ(SECSuccess,
+            PK11_HPKE_ValidateKeys(HpkeDhKemP256Sha256, p256_pub.get(),
+                                   p256_priv.get()));
+  EXPECT_EQ(SECSuccess,
+            PK11_HPKE_ValidateKeys(HpkeKemMlkem768X25519, comp_pub.get(),
+                                   comp_priv.get()));
+
+  // Not a matching pair, but each key suits the KEM.
+  ScopedSECKEYPublicKey other_pub;
+  ScopedSECKEYPrivateKey other_priv;
+  ASSERT_TRUE(GenerateKeyPair(other_pub, other_priv, HpkeDhKemX25519Sha256));
+  EXPECT_EQ(SECSuccess,
+            PK11_HPKE_ValidateKeys(HpkeDhKemX25519Sha256, x25519_pub.get(),
+                                   other_priv.get()));
+
+  struct {
+    HpkeKemId kem;
+    SECKEYPublicKey* pub;
+    SECKEYPrivateKey* priv;
+  } bad[] = {
+      {HpkeDhKemX25519Sha256, comp_pub.get(), nullptr},
+      {HpkeDhKemX25519Sha256, x25519_pub.get(), comp_priv.get()},
+      {HpkeDhKemP256Sha256, p384_pub.get(), nullptr},
+      {HpkeDhKemP256Sha256, p256_pub.get(), p384_priv.get()},
+      {HpkeDhKemP384Sha384, p384_pub.get(), p256_priv.get()},
+      {HpkeKemMlkem768X25519, x25519_pub.get(), nullptr},
+      {HpkeKemMlkem768X25519, comp_pub.get(), x25519_priv.get()},
+  };
+  for (size_t i = 0; i < PR_ARRAY_SIZE(bad); ++i) {
+    EXPECT_EQ(SECFailure,
+              PK11_HPKE_ValidateKeys(bad[i].kem, bad[i].pub, bad[i].priv))
+        << "case " << i;
+    EXPECT_EQ(SEC_ERROR_BAD_KEY, PORT_GetError()) << "case " << i;
+  }
+
+  EXPECT_EQ(SECFailure,
+            PK11_HPKE_ValidateKeys(static_cast<HpkeKemId>(0xffff),
+                                   x25519_pub.get(), x25519_priv.get()));
+  EXPECT_EQ(SEC_ERROR_INVALID_ARGS, PORT_GetError());
+  EXPECT_EQ(SECFailure, PK11_HPKE_ValidateKeys(HpkeDhKemX25519Sha256, nullptr,
+                                               x25519_priv.get()));
+  EXPECT_EQ(SEC_ERROR_INVALID_ARGS, PORT_GetError());
+}
+
+// The shared secret must stay extractable for every KEM: tls13_EchKeyLog
+// reads it to write the SSLKEYLOGFILE ECH_SECRET line. Neither Encap path asks
+// the token for a particular sensitivity, so this pins that the default is
+// usable.
+TEST_P(ModeParameterizedTest, SharedSecretIsExtractable) {
+  ScopedHpkeContext sender;
+  ScopedHpkeContext receiver;
+  ASSERT_NO_FATAL_FAILURE(SetUpEphemeralContexts(
+      sender, receiver, std::get<0>(GetParam()), std::get<1>(GetParam()),
+      std::get<2>(GetParam()), std::get<3>(GetParam())));
+
+  for (const ScopedHpkeContext& cx : {std::cref(sender), std::cref(receiver)}) {
+    PK11SymKey* secret = PK11_HPKE_GetSharedSecret(cx.get());
+    ASSERT_NE(nullptr, secret);
+    ASSERT_EQ(SECSuccess, nss_test::ExtractKeyValue(secret))
+        << PORT_ErrorToName(PORT_GetError());
+    SECItem* data = nss_test::GetKeyData(secret);
+    ASSERT_NE(nullptr, data);
+    EXPECT_NE(0U, data->len);
+  }
+}
 
 TEST_F(HpkeParamsTest, InvalidContextParams) {
   HpkeContext* cx =

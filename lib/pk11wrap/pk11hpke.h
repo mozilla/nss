@@ -24,7 +24,8 @@ typedef enum {
     HpkeKemMlkem1024 = 0x42,
     HpkeKemMlkem768P256 = 0x50,
     HpkeKemMlkem1024P384 = 0x51,
-    HpkeKemXWing = 0x647a, /* ML-KEM-768 + X25519 */
+    HpkeKemMlkem768X25519 = 0x647a, /* ML-KEM-768 + X25519 */
+    HpkeKemXWing = HpkeKemMlkem768X25519,
 } HpkeKemId;
 
 typedef enum {

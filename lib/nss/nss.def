@@ -1328,3 +1328,9 @@ _PK11_DERPrivateKeyToPrivateKeyInfo;
 ;+    local:
 ;+       *;
 ;+};
+;+NSS_3.136 { 	# NSS 3.136 release
+;+    global:
+PK11_HPKE_ValidateKeys;
+;+    local:
+;+       *;
+;+};

@@ -1,0 +1,5 @@
+
+1 Added function:
+
+  [A] 'function SECStatus PK11_HPKE_ValidateKeys(HpkeKemId, const SECKEYPublicKey*, const SECKEYPrivateKey*)'    {PK11_HPKE_ValidateKeys@@NSS_3.136}
+

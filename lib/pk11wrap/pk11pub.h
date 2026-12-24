@@ -780,6 +780,11 @@ CK_BBOOL PK11_HasAttributeSet(PK11SlotInfo *slot,
  * underlying PK11 functions take them as non-const. To avoid lying to
  * the application with a cast, this idiosyncrasy is exposed. */
 SECStatus PK11_HPKE_ValidateParameters(HpkeKemId kemId, HpkeKdfId kdfId, HpkeAeadId aeadId);
+/* Check that |pk|, and |sk| if it isn't NULL, can be used with |kemId|. This
+ * checks the key type and the curve or parameter set of each key, but not that
+ * |pk| and |sk| are a matching pair. */
+SECStatus PK11_HPKE_ValidateKeys(HpkeKemId kemId, const SECKEYPublicKey *pk,
+                                 const SECKEYPrivateKey *sk);
 HpkeContext *PK11_HPKE_NewContext(HpkeKemId kemId, HpkeKdfId kdfId, HpkeAeadId aeadId,
                                   PK11SymKey *psk, const SECItem *pskId);
 SECStatus PK11_HPKE_Deserialize(const HpkeContext *cx, const PRUint8 *enc,

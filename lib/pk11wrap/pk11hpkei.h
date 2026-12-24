@@ -37,9 +37,15 @@ typedef struct hpkeKemParamsStr {
     unsigned int Nsk;
     unsigned int Nsecret;
     unsigned int Npk;
-    SECOidTag oidTag;
-    CK_MECHANISM_TYPE hashMech;
+    unsigned int Nenc;
+    SECOidTag oidTag;           /* DH-KEMs only */
+    CK_MECHANISM_TYPE hashMech; /* DH-KEM ExtractAndExpand only */
     KeyType keyType;
+    /* CKM_INVALID_MECHANISM for the DH-KEMs, which derive a shared secret
+     * rather than encapsulating one. Otherwise the KEM mechanism, and the
+     * variant within it. */
+    CK_MECHANISM_TYPE kemMech;
+    CompKemParams compKemParams;
 } hpkeKemParams;
 
 typedef struct hpkeKdfParamsStr {

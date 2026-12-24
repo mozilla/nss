@@ -9,8 +9,10 @@
 #include <limits.h>
 
 #include "keyhi.h"
+#include "keyi.h"
 #include "pkcs11t.h"
 #include "pk11func.h"
+#include "compkem.h"
 #include "pk11hpkei.h"
 #include "pk11pqg.h"
 #include "secerr.h"
@@ -52,11 +54,31 @@ struct HpkeContextStr {
 };
 
 static const hpkeKemParams kemParams[] = {
-    /* KEM, Nsk, Nsecret, Npk, oidTag, Hash mechanism  */
-    { HpkeDhKemP256Sha256, 32, 32, 65, SEC_OID_ANSIX962_EC_PRIME256V1, CKM_SHA256, ecKey },
-    { HpkeDhKemP384Sha384, 48, 48, 97, SEC_OID_SECG_EC_SECP384R1, CKM_SHA384, ecKey },
-    { HpkeDhKemX25519Sha256, 32, 32, 32, SEC_OID_X25519, CKM_SHA256, ecMontKey },
+    /* KEM, Nsk, Nsecret, Npk, Nenc, oidTag, Hash mechanism, keyType,
+       KEM mechanism, hybrid KEM variant */
+    { HpkeDhKemP256Sha256, 32, 32, 65, 65, SEC_OID_ANSIX962_EC_PRIME256V1,
+      CKM_SHA256, ecKey, CKM_INVALID_MECHANISM,
+      params_comp_kem_invalid },
+    { HpkeDhKemP384Sha384, 48, 48, 97, 97, SEC_OID_SECG_EC_SECP384R1,
+      CKM_SHA384, ecKey, CKM_INVALID_MECHANISM,
+      params_comp_kem_invalid },
+    { HpkeDhKemX25519Sha256, 32, 32, 32, 32, SEC_OID_X25519,
+      CKM_SHA256, ecMontKey, CKM_INVALID_MECHANISM,
+      params_comp_kem_invalid },
+    { HpkeKemMlkem768X25519, COMP_KEM_SEED_BYTES, COMP_KEM_SHARED_SECRET_BYTES,
+      MLKEM768X25519_PUBLIC_KEY_BYTES, MLKEM768X25519_CIPHERTEXT_BYTES,
+      SEC_OID_UNKNOWN, CKM_INVALID_MECHANISM, compKemKey,
+      CKM_COMP_KEM, params_comp_kem_mlkem768_x25519 },
 };
+
+/* True for KEMs that encapsulate a secret, false for the DH-KEMs that derive
+ * one. The two have different Encap/Decap shapes: a KEM produces the HPKE
+ * shared_secret directly, with no ExtractAndExpand and no kem_context. */
+static inline PRBool
+pk11_hpke_IsKem(const hpkeKemParams *params)
+{
+    return params->kemMech != CKM_INVALID_MECHANISM;
+}
 
 #define MAX_WRAPPED_EXP_LEN 72 // Largest kdfParams->Nh + 8
 static const hpkeKdfParams kdfParams[] = {
@@ -83,6 +105,8 @@ kemId2Params(HpkeKemId kemId)
             return &kemParams[1];
         case HpkeDhKemX25519Sha256:
             return &kemParams[2];
+        case HpkeKemMlkem768X25519:
+            return &kemParams[3];
         default:
             return NULL;
     }
@@ -475,26 +499,39 @@ CLEANUP:
 SECStatus
 PK11_HPKE_Serialize(const SECKEYPublicKey *pk, PRUint8 *buf, unsigned int *len, unsigned int maxLen)
 {
-    if (!pk || !len ||
-        (pk->keyType != ecKey && pk->keyType != ecMontKey)) {
+    const SECItem *publicValue;
+
+    if (!pk || !len) {
         PORT_SetError(SEC_ERROR_INVALID_ARGS);
         return SECFailure;
+    }
+    switch (pk->keyType) {
+        case ecKey:
+        case ecMontKey:
+            publicValue = &pk->u.ec.publicValue;
+            break;
+        case compKemKey:
+            publicValue = &pk->u.compKem.publicValue;
+            break;
+        default:
+            PORT_SetError(SEC_ERROR_INVALID_ARGS);
+            return SECFailure;
     }
 
     /* If no buffer provided, return the length required for
      * the serialized public key. */
     if (!buf) {
-        *len = pk->u.ec.publicValue.len;
+        *len = publicValue->len;
         return SECSuccess;
     }
 
-    if (maxLen < pk->u.ec.publicValue.len) {
+    if (maxLen < publicValue->len) {
         PORT_SetError(SEC_ERROR_INPUT_LEN);
         return SECFailure;
     }
 
-    PORT_Memcpy(buf, pk->u.ec.publicValue.data, pk->u.ec.publicValue.len);
-    *len = pk->u.ec.publicValue.len;
+    PORT_Memcpy(buf, publicValue->data, publicValue->len);
+    *len = publicValue->len;
     return SECSuccess;
 };
 
@@ -511,6 +548,11 @@ PK11_HPKE_Deserialize(const HpkeContext *cx, const PRUint8 *enc,
         PORT_SetError(SEC_ERROR_INVALID_ARGS);
         return SECFailure;
     }
+    /* A serialized public key is always exactly Npk bytes. */
+    if (encLen != cx->kemParams->Npk) {
+        PORT_SetError(SEC_ERROR_BAD_KEY);
+        return SECFailure;
+    }
 
     arena = PORT_NewArena(DER_DEFAULT_CHUNKSIZE);
     CHECK_FAIL(!arena);
@@ -521,6 +563,17 @@ PK11_HPKE_Deserialize(const HpkeContext *cx, const PRUint8 *enc,
     pubKey->keyType = cx->kemParams->keyType;
     pubKey->pkcs11Slot = NULL;
     pubKey->pkcs11ID = CK_INVALID_HANDLE;
+
+    if (pk11_hpke_IsKem(cx->kemParams)) {
+        /* No curve, so no DER-encoded parameters; params identifies the
+         * variant. */
+        pubKey->u.compKem.params = cx->kemParams->compKemParams;
+        rv = SECITEM_MakeItem(pubKey->arena, &pubKey->u.compKem.publicValue,
+                              enc, encLen);
+        CHECK_RV(rv);
+        *outPubKey = pubKey;
+        goto cleanup;
+    }
 
     rv = SECITEM_MakeItem(pubKey->arena, &pubKey->u.ec.publicValue,
                           enc, encLen);
@@ -550,30 +603,76 @@ CLEANUP:
 
 /* It is OK to accept a plain ecKey for X25519 */
 static PRBool
-pk11_hpke_KeyTypeOk(const HpkeContext *cx, KeyType actual)
+pk11_hpke_KeyTypeOk(const hpkeKemParams *kem, KeyType actual)
 {
-    return actual == cx->kemParams->keyType ||
-           (actual == ecKey && cx->kemParams->keyType == ecMontKey);
+    return actual == kem->keyType ||
+           (actual == ecKey && kem->keyType == ecMontKey);
+}
+
+/* For X25519, we need to accept keys with the old CURVE25519 OID. */
+static PRBool
+pk11_hpke_CurveOk(const hpkeKemParams *kem, SECOidTag actual)
+{
+    return actual == kem->oidTag ||
+           (actual == SEC_OID_CURVE25519 && kem->oidTag == SEC_OID_X25519);
 }
 
 static SECStatus
-pk11_hpke_CheckKeys(const HpkeContext *cx, const SECKEYPublicKey *pk,
+pk11_hpke_CheckKeys(const hpkeKemParams *kem, const SECKEYPublicKey *pk,
                     const SECKEYPrivateKey *sk)
 {
-    SECOidTag pkTag;
-    if (!pk11_hpke_KeyTypeOk(cx, pk->keyType) ||
-        (sk && !pk11_hpke_KeyTypeOk(cx, sk->keyType))) {
+    SECItem skParams = { siBuffer, NULL, 0 };
+    PRBool skCurveOk;
+    if (!pk11_hpke_KeyTypeOk(kem, pk->keyType) ||
+        (sk && !pk11_hpke_KeyTypeOk(kem, sk->keyType))) {
         PORT_SetError(SEC_ERROR_BAD_KEY);
         return SECFailure;
     }
-    pkTag = SECKEY_GetECCOid(&pk->u.ec.DEREncodedParams);
-    /* For X25519, we need to accept keys with the old CURVE25519 OID. */
-    if (pkTag != cx->kemParams->oidTag &&
-        !(pkTag == SEC_OID_CURVE25519 && cx->kemParams->oidTag == SEC_OID_X25519)) {
+    if (pk11_hpke_IsKem(kem)) {
+        if (pk->u.compKem.params != kem->compKemParams) {
+            PORT_SetError(SEC_ERROR_BAD_KEY);
+            return SECFailure;
+        }
+        if (sk &&
+            PK11_ReadULongAttribute(sk->pkcs11Slot, sk->pkcs11ID,
+                                    CKA_PARAMETER_SET) !=
+                seckey_GetPkcs11ParamSetByCompKemParams(kem->compKemParams)) {
+            PORT_SetError(SEC_ERROR_BAD_KEY);
+            return SECFailure;
+        }
+        return SECSuccess;
+    }
+    if (!pk11_hpke_CurveOk(kem, SECKEY_GetECCOid(&pk->u.ec.DEREncodedParams))) {
+        PORT_SetError(SEC_ERROR_BAD_KEY);
+        return SECFailure;
+    }
+    if (!sk) {
+        return SECSuccess;
+    }
+    if (PK11_ReadAttribute(sk->pkcs11Slot, sk->pkcs11ID, CKA_EC_PARAMS, NULL,
+                           &skParams) != SECSuccess) {
+        PORT_SetError(SEC_ERROR_BAD_KEY);
+        return SECFailure;
+    }
+    skCurveOk = pk11_hpke_CurveOk(kem, SECKEY_GetECCOid(&skParams));
+    SECITEM_FreeItem(&skParams, PR_FALSE);
+    if (!skCurveOk) {
         PORT_SetError(SEC_ERROR_BAD_KEY);
         return SECFailure;
     }
     return SECSuccess;
+}
+
+SECStatus
+PK11_HPKE_ValidateKeys(HpkeKemId kemId, const SECKEYPublicKey *pk,
+                       const SECKEYPrivateKey *sk)
+{
+    const hpkeKemParams *kem = kemId2Params(kemId);
+    if (!kem || !pk) {
+        PORT_SetError(SEC_ERROR_INVALID_ARGS);
+        return SECFailure;
+    }
+    return pk11_hpke_CheckKeys(kem, pk, sk);
 }
 
 static SECStatus
@@ -712,6 +811,7 @@ pk11_hpke_LabeledExtract(const HpkeContext *cx, PK11SymKey *salt,
     SECStatus rv = SECSuccess;
     SECItem *innerLabel = NULL;
     PK11SymKey *labeledIkm = NULL;
+    PK11SymKey *movedSalt = NULL;
     PK11SymKey *prk = NULL;
     CK_HKDF_PARAMS params = { 0 };
     CK_KEY_DERIVATION_STRING_DATA labelData;
@@ -730,6 +830,20 @@ pk11_hpke_LabeledExtract(const HpkeContext *cx, PK11SymKey *salt,
                              &labelDataItem, CKM_GENERIC_SECRET_KEY_GEN, CKA_DERIVE, 0);
     CHECK_FAIL(!labeledIkm);
 
+    if (salt) {
+        PK11SymKey *movedIkm = NULL;
+        rv = PK11_SymKeysToSameSlot(CKM_HKDF_DERIVE, CKA_DERIVE, CKA_DERIVE,
+                                    labeledIkm, salt, &movedIkm, &movedSalt);
+        CHECK_RV(rv);
+        if (movedIkm) {
+            PK11_FreeSymKey(labeledIkm);
+            labeledIkm = movedIkm;
+        }
+        if (movedSalt) {
+            salt = movedSalt;
+        }
+    }
+
     params.bExtract = CK_TRUE;
     params.bExpand = CK_FALSE;
     params.prfHashMechanism = hashMech;
@@ -743,6 +857,7 @@ pk11_hpke_LabeledExtract(const HpkeContext *cx, PK11SymKey *salt,
 
 CLEANUP:
     PK11_FreeSymKey(labeledIkm);
+    PK11_FreeSymKey(movedSalt);
     SECITEM_ZfreeItem(innerLabel, PR_TRUE);
     return rv;
 }
@@ -856,9 +971,66 @@ CLEANUP:
     return rv;
 }
 
+/*
+ * Encapsulate to a KEM public key. The result is the HPKE shared_secret
+ * directly: unlike a DH-KEM there is no ExtractAndExpand and no kem_context.
+ *
+ * Sensitivity is left to the token, matching the DH-KEM path above, which
+ * passes no attribute flags to PK11_PubDeriveWithKDF. Asking for an
+ * insensitive key and retrying as sensitive (as tls13_HandleKEMKey does)
+ * would run the whole KEM twice for any failure, including ones an attacker
+ * can provoke, and could not help here anyway: softoken is the only token
+ * that implements CKM_COMP_KEM.
+ */
 static SECStatus
-pk11_hpke_Encap(HpkeContext *cx, const SECKEYPublicKey *pkE, SECKEYPrivateKey *skE,
-                SECKEYPublicKey *pkR)
+pk11_hpke_KemEncap(HpkeContext *cx, SECKEYPublicKey *pkR)
+{
+    PK11SlotInfo *slot = NULL;
+
+    PORT_Assert(cx && pkR);
+    slot = PK11_GetBestSlot(cx->kemParams->kemMech, NULL);
+    if (!slot) {
+        return SECFailure;
+    }
+    /* PK11_Encapsulate works from the key's slot and object handle, but a
+     * deserialized key has neither. */
+    if (PK11_ImportPublicKey(slot, pkR, PR_FALSE) == CK_INVALID_HANDLE) {
+        PK11_FreeSlot(slot);
+        return SECFailure;
+    }
+    PK11_FreeSlot(slot);
+
+    return PK11_Encapsulate(pkR, CKM_HKDF_DERIVE, PK11_ATTR_SESSION,
+                            CKF_DERIVE, &cx->sharedSecret, &cx->encapPubKey);
+}
+
+static SECStatus
+pk11_hpke_KemDecap(HpkeContext *cx, const SECKEYPublicKey *pkR,
+                   SECKEYPrivateKey *skR, const SECItem *encS)
+{
+    SECStatus rv;
+
+    PORT_Assert(cx && pkR && skR && encS);
+
+    /* enc is a ciphertext rather than a public key, so there is nothing to
+     * deserialize; the KEM rejects a wrong length itself. */
+    rv = PK11_Decapsulate(skR, encS, CKM_HKDF_DERIVE, PK11_ATTR_SESSION,
+                          CKF_DERIVE, &cx->sharedSecret);
+    if (rv != SECSuccess) {
+        return rv;
+    }
+    cx->encapPubKey = SECITEM_DupItem(encS);
+    if (!cx->encapPubKey) {
+        PK11_FreeSymKey(cx->sharedSecret);
+        cx->sharedSecret = NULL;
+        return SECFailure;
+    }
+    return SECSuccess;
+}
+
+static SECStatus
+pk11_hpke_DhEncap(HpkeContext *cx, const SECKEYPublicKey *pkE,
+                  SECKEYPrivateKey *skE, SECKEYPublicKey *pkR)
 {
     SECStatus rv;
     PK11SymKey *dh = NULL;
@@ -867,11 +1039,6 @@ pk11_hpke_Encap(HpkeContext *cx, const SECKEYPublicKey *pkE, SECKEYPrivateKey *s
     unsigned int tmpLen;
 
     PORT_Assert(cx && skE && pkE && pkR);
-
-    rv = pk11_hpke_CheckKeys(cx, pkE, skE);
-    CHECK_RV(rv);
-    rv = pk11_hpke_CheckKeys(cx, pkR, NULL);
-    CHECK_RV(rv);
 
     dh = PK11_PubDeriveWithKDF(skE, pkR, PR_FALSE, NULL, NULL, CKM_ECDH1_DERIVE,
                                CKM_SHA512_HMAC /* unused */, CKA_DERIVE, 0,
@@ -953,8 +1120,8 @@ PK11_HPKE_GetSharedSecret(const HpkeContext *cx)
 }
 
 static SECStatus
-pk11_hpke_Decap(HpkeContext *cx, const SECKEYPublicKey *pkR, SECKEYPrivateKey *skR,
-                const SECItem *encS)
+pk11_hpke_DhDecap(HpkeContext *cx, const SECKEYPublicKey *pkR,
+                  SECKEYPrivateKey *skR, const SECItem *encS)
 {
     SECStatus rv;
     PK11SymKey *dh = NULL;
@@ -971,9 +1138,7 @@ pk11_hpke_Decap(HpkeContext *cx, const SECKEYPublicKey *pkR, SECKEYPrivateKey *s
     rv = PK11_HPKE_Deserialize(cx, encS->data, encS->len, &pkS);
     CHECK_RV(rv);
 
-    rv = pk11_hpke_CheckKeys(cx, pkR, skR);
-    CHECK_RV(rv);
-    rv = pk11_hpke_CheckKeys(cx, pkS, NULL);
+    rv = pk11_hpke_CheckKeys(cx->kemParams, pkS, NULL);
     CHECK_RV(rv);
 
     dh = PK11_PubDeriveWithKDF(skR, pkS, PR_FALSE, NULL, NULL, CKM_ECDH1_DERIVE,
@@ -1094,13 +1259,19 @@ PK11_HPKE_SetupR(HpkeContext *cx, const SECKEYPublicKey *pkR, SECKEYPrivateKey *
     SECStatus rv;
     SECItem empty = { siBuffer, NULL, 0 };
 
-    CHECK_FAIL_ERR((!cx || !skR || !info || !enc || !enc->data || !enc->len ||
-                    info->len > 0xFFFF),
+    CHECK_FAIL_ERR((!cx || !pkR || !skR || !info || !enc || !enc->data ||
+                    !enc->len || info->len > 0xFFFF),
                    SEC_ERROR_INVALID_ARGS);
     /* Already setup */
     CHECK_FAIL_ERR((cx->aeadContext), SEC_ERROR_INVALID_STATE);
+    rv = pk11_hpke_CheckKeys(cx->kemParams, pkR, skR);
+    CHECK_RV(rv);
 
-    rv = pk11_hpke_Decap(cx, pkR, skR, enc);
+    if (pk11_hpke_IsKem(cx->kemParams)) {
+        rv = pk11_hpke_KemDecap(cx, pkR, skR, enc);
+    } else {
+        rv = pk11_hpke_DhDecap(cx, pkR, skR, enc);
+    }
     CHECK_RV(rv);
     rv = pk11_hpke_KeySchedule(cx, info);
     CHECK_RV(rv);
@@ -1133,17 +1304,26 @@ PK11_HPKE_SetupS(HpkeContext *cx, const SECKEYPublicKey *pkE, SECKEYPrivateKey *
                    SEC_ERROR_INVALID_ARGS);
     /* Already setup */
     CHECK_FAIL_ERR((cx->aeadContext), SEC_ERROR_INVALID_STATE);
+    rv = pk11_hpke_CheckKeys(cx->kemParams, pkR, NULL);
+    CHECK_RV(rv);
 
-    /* If NULL was passed for the local keypair, generate one. */
-    if (skE == NULL) {
+    if (pk11_hpke_IsKem(cx->kemParams)) {
+        /* There is no ephemeral key pair to supply: the randomness for
+         * encapsulation is the KEM's own. */
+        CHECK_FAIL_ERR((pkE || skE), SEC_ERROR_INVALID_ARGS);
+        rv = pk11_hpke_KemEncap(cx, pkR);
+    } else if (skE == NULL) {
+        /* If NULL was passed for the local keypair, generate one. */
         rv = pk11_hpke_GenerateKeyPair(cx, &tmpPkE, &tmpSkE);
         if (rv != SECSuccess) {
             /* Code set */
             return SECFailure;
         }
-        rv = pk11_hpke_Encap(cx, tmpPkE, tmpSkE, pkR);
+        rv = pk11_hpke_DhEncap(cx, tmpPkE, tmpSkE, pkR);
     } else {
-        rv = pk11_hpke_Encap(cx, pkE, skE, pkR);
+        rv = pk11_hpke_CheckKeys(cx->kemParams, pkE, skE);
+        CHECK_RV(rv);
+        rv = pk11_hpke_DhEncap(cx, pkE, skE, pkR);
     }
     CHECK_RV(rv);
 
