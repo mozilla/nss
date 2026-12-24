@@ -288,6 +288,9 @@ PrintParameterUsage()
         "      1. A string containing the ECH public name prefixed by the substring\n"
         "         \"publicname:\". For example, \"publicname:example.com\". In this mode,\n"
         "         an ephemeral ECH keypair is generated and ECHConfigs are printed to stdout.\n"
+        "         Optionally append \":<kem>\" to choose the KEM,\n"
+        "         one of x25519 (default), p256, p384 or mlkem768x25519.\n"
+        "         For example, \"publicname:example.com:mlkem768x25519\".\n"
         "      2. As a Base64 tuple of <ECHRawPrivateKey> || <ECHConfigs>. In this mode, the\n"
         "         raw private key is used to bootstrap the HPKE context.\n"
         "-q Enable zlib certificate compression\n",
@@ -1977,54 +1980,116 @@ importPsk(PRFileDesc *model_sock)
     return rv;
 }
 
-static SECStatus
-configureEchWithPublicName(PRFileDesc *model_sock, const char *public_name)
-{
-    SECStatus rv;
+/* KEMs selectable with the optional suffix on -X publicname:<name>[:<kem>].
+ * curveOid is used with CKM_EC_KEY_PAIR_GEN and paramSet with
+ * CKM_COMP_KEM_KEY_PAIR_GEN. */
+typedef struct {
+    const char *name;
+    HpkeKemId kemId;
+    CK_MECHANISM_TYPE mechanism;
+    SECOidTag curveOid;
+    CK_ULONG paramSet;
+} EchKem;
 
+static const EchKem echKems[] = {
+    { "x25519", HpkeDhKemX25519Sha256, CKM_EC_KEY_PAIR_GEN,
+      SEC_OID_CURVE25519, 0 },
+    { "p256", HpkeDhKemP256Sha256, CKM_EC_KEY_PAIR_GEN,
+      SEC_OID_ANSIX962_EC_PRIME256V1, 0 },
+    { "p384", HpkeDhKemP384Sha384, CKM_EC_KEY_PAIR_GEN,
+      SEC_OID_SECG_EC_SECP384R1, 0 },
+    { "mlkem768x25519", HpkeKemMlkem768X25519, CKM_COMP_KEM_KEY_PAIR_GEN,
+      SEC_OID_UNKNOWN, CKP_COMP_KEM_MLKEM768_X25519 },
+};
+
+/* Generate an ephemeral key pair usable with `kem`. */
+static SECStatus
+generateEchKeyPair(const EchKem *kem, SECKEYPublicKey **pubKey,
+                   SECKEYPrivateKey **privKey)
+{
 #define OID_LEN 65
     unsigned char paramBuf[OID_LEN];
     SECItem ecParams = { siBuffer, paramBuf, sizeof(paramBuf) };
-    SECKEYPublicKey *pubKey = NULL;
-    SECKEYPrivateKey *privKey = NULL;
     SECOidData *oidData;
-    char *echConfigBase64 = NULL;
-    PRUint8 configId = 0;
-    PRUint8 configBuf[1000];
-    unsigned int len = 0;
-    HpkeSymmetricSuite echCipherSuite = { HpkeKdfHkdfSha256,
-                                          HpkeAeadChaCha20Poly1305 };
+    PK11SlotInfo *slot;
 
-    PK11SlotInfo *slot = PK11_GetInternalKeySlot();
-    if (!slot) {
-        errWarn("PK11_GetInternalKeySlot failed");
-        return SECFailure;
-    }
+    *pubKey = NULL;
+    *privKey = NULL;
 
-    if (PK11_GenerateRandom(&configId, sizeof(configId)) != SECSuccess) {
-        errWarn("Failed to generate random configId");
-        goto loser;
-    }
+    if (kem->mechanism == CKM_COMP_KEM_KEY_PAIR_GEN) {
+        CK_COMP_KEM_PARAMETER_SET_TYPE paramSet = kem->paramSet;
 
-    oidData = SECOID_FindOIDByTag(SEC_OID_CURVE25519);
-    if (oidData && (2 + oidData->oid.len) < sizeof(paramBuf)) {
+        /* The hybrid KEMs are not offered on the private key DB slot, so ask
+         * for whichever slot implements them. */
+        slot = PK11_GetBestSlot(kem->mechanism, NULL);
+        if (!slot) {
+            errWarn("No slot for the hybrid KEM");
+            return SECFailure;
+        }
+        *privKey = PK11_GenerateKeyPairWithOpFlags(
+            slot, kem->mechanism, &paramSet, pubKey,
+            PK11_ATTR_SESSION | PK11_ATTR_INSENSITIVE | PK11_ATTR_PUBLIC,
+            CKF_ENCAPSULATE | CKF_DECAPSULATE, CKF_ENCAPSULATE | CKF_DECAPSULATE,
+            NULL);
+    } else {
+        oidData = SECOID_FindOIDByTag(kem->curveOid);
+        if (!oidData || (2 + oidData->oid.len) >= sizeof(paramBuf)) {
+            errWarn("SECOID_FindOIDByTag failed");
+            return SECFailure;
+        }
         ecParams.data[0] = SEC_ASN1_OBJECT_ID;
         ecParams.data[1] = oidData->oid.len;
         memcpy(ecParams.data + 2, oidData->oid.data, oidData->oid.len);
         ecParams.len = oidData->oid.len + 2;
-    } else {
-        errWarn("SECOID_FindOIDByTag failed");
-        goto loser;
+
+        slot = PK11_GetInternalKeySlot();
+        if (!slot) {
+            errWarn("PK11_GetInternalKeySlot failed");
+            return SECFailure;
+        }
+        *privKey = PK11_GenerateKeyPair(slot, kem->mechanism, &ecParams,
+                                        pubKey, PR_FALSE, PR_FALSE, NULL);
     }
-    privKey = PK11_GenerateKeyPair(slot, CKM_EC_KEY_PAIR_GEN, &ecParams,
-                                   &pubKey, PR_FALSE, PR_FALSE, NULL);
-    if (!privKey || !pubKey) {
+    PK11_FreeSlot(slot);
+
+    if (!*privKey || !*pubKey) {
         errWarn("Failed to generate ECH keypair");
-        goto loser;
+        SECKEY_DestroyPrivateKey(*privKey);
+        SECKEY_DestroyPublicKey(*pubKey);
+        *privKey = NULL;
+        *pubKey = NULL;
+        return SECFailure;
+    }
+    return SECSuccess;
+}
+
+static SECStatus
+configureEchWithPublicName(PRFileDesc *model_sock, const char *public_name,
+                           const EchKem *kem)
+{
+    SECStatus rv;
+    SECKEYPublicKey *pubKey = NULL;
+    SECKEYPrivateKey *privKey = NULL;
+    char *echConfigBase64 = NULL;
+    PRUint8 configId = 0;
+    /* An MLKEM768-X25519 public key alone is 1216 bytes. */
+    PRUint8 configBuf[2048];
+    unsigned int len = 0;
+    HpkeSymmetricSuite echCipherSuite = { HpkeKdfHkdfSha256,
+                                          HpkeAeadChaCha20Poly1305 };
+
+    if (PK11_GenerateRandom(&configId, sizeof(configId)) != SECSuccess) {
+        errWarn("Failed to generate random configId");
+        return SECFailure;
+    }
+
+    rv = generateEchKeyPair(kem, &pubKey, &privKey);
+    if (rv != SECSuccess) {
+        return SECFailure;
     }
 
     rv = SSL_EncodeEchConfigId(configId, public_name, 100,
-                               HpkeDhKemX25519Sha256, pubKey,
+                               kem->kemId, pubKey,
                                &echCipherSuite, 1,
                                configBuf, &len, sizeof(configBuf));
     if (rv != SECSuccess) {
@@ -2045,24 +2110,27 @@ configureEchWithPublicName(PRFileDesc *model_sock, const char *public_name)
         goto loser;
     }
 
-    // Remove the newline characters that NSSBase64_EncodeItem unhelpfully inserts.
-    char *newline = strstr(echConfigBase64, "\r\n");
-    if (newline) {
-        memmove(newline, newline + 2, strlen(newline + 2) + 1);
-    }
+    // Remove the newline characters that NSSBase64_EncodeItem unhelpfully
+    // inserts. It wraps every 64 characters, so a config carrying a large
+    // public key has many, not just one.
+    char *from = echConfigBase64;
+    char *to = echConfigBase64;
+    do {
+        if (*from != '\r' && *from != '\n') {
+            *to++ = *from;
+        }
+    } while (*from++);
 
     printf("%s\n", echConfigBase64);
     PORT_Free(echConfigBase64);
     SECKEY_DestroyPrivateKey(privKey);
     SECKEY_DestroyPublicKey(pubKey);
-    PK11_FreeSlot(slot);
     return SECSuccess;
 
 loser:
     PORT_Free(echConfigBase64);
     SECKEY_DestroyPrivateKey(privKey);
     SECKEY_DestroyPublicKey(pubKey);
-    PK11_FreeSlot(slot);
     return SECFailure;
 }
 
@@ -2151,8 +2219,28 @@ static SECStatus
 configureEch(PRFileDesc *model_sock)
 {
     if (!PORT_Strncmp(echParamsStr, "publicname:", PORT_Strlen("publicname:"))) {
-        return configureEchWithPublicName(model_sock,
-                                          &echParamsStr[PORT_Strlen("publicname:")]);
+        char *name = &echParamsStr[PORT_Strlen("publicname:")];
+        /* Default to the first entry, X25519. An optional ":<kem>" suffix
+         * selects another; public names are DNS names, so a colon is
+         * unambiguous. */
+        unsigned int kem = 0;
+        char *sep = PORT_Strrchr(name, ':');
+
+        if (sep) {
+            unsigned int i;
+            for (i = 0; i < PR_ARRAY_SIZE(echKems); i++) {
+                if (!PORT_Strcmp(sep + 1, echKems[i].name)) {
+                    kem = i;
+                    *sep = '\0';
+                    break;
+                }
+            }
+            if (i == PR_ARRAY_SIZE(echKems)) {
+                fprintf(stderr, "selfserv: unknown ECH KEM \"%s\"\n", sep + 1);
+                return SECFailure;
+            }
+        }
+        return configureEchWithPublicName(model_sock, name, &echKems[kem]);
     }
     return configureEchWithData(model_sock);
 }

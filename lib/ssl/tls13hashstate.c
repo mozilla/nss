@@ -42,7 +42,7 @@ tls13_MakeHrrCookie(sslSocket *ss, const sslNamedGroupDef *selectedGroup,
 {
     SECStatus rv;
     SSL3Hashes hashes;
-    PRUint8 cookie[1024];
+    PRUint8 cookie[TLS13_MAX_HRR_COOKIE_LEN];
     sslBuffer cookieBuf = SSL_BUFFER(cookie);
     static const PRUint8 indicator = 0xff;
     SECItem *echHpkeCtx = NULL;
@@ -158,7 +158,7 @@ tls13_HandleHrrCookie(sslSocket *ss,
                       PRBool recoverState)
 {
     SECStatus rv;
-    unsigned char plaintext[1024];
+    unsigned char plaintext[TLS13_MAX_HRR_COOKIE_LEN];
     unsigned int plaintextLen = 0;
     sslBuffer messageBuf = SSL_BUFFER_EMPTY;
     sslReadBuffer echHpkeBuf = { 0 };

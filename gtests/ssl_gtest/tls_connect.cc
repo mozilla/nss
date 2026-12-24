@@ -15,6 +15,7 @@ extern "C" {
 #include "databuffer.h"
 #include "gtest_utils.h"
 #include "nss_scoped_ptrs.h"
+#include "pk11pub.h"
 #include "sslproto.h"
 
 extern std::string g_working_dir_path;
@@ -281,7 +282,17 @@ void TlsConnectTestBase::GenerateEchConfig(
   SECKEYPublicKey* pub = nullptr;
   SECKEYPrivateKey* priv = nullptr;
 
-  if (gen_keys) {
+  if (gen_keys && kem_id == HpkeKemMlkem768X25519) {
+    ScopedPK11SlotInfo slot(PK11_GetInternalSlot());
+    ASSERT_NE(nullptr, slot);
+    CK_COMP_KEM_PARAMETER_SET_TYPE param_set = CKP_COMP_KEM_MLKEM768_X25519;
+    priv = PK11_GenerateKeyPairWithOpFlags(
+        slot.get(), CKM_COMP_KEM_KEY_PAIR_GEN, &param_set, &pub,
+        PK11_ATTR_SESSION | PK11_ATTR_PUBLIC |
+            (PK11_IsFIPS() ? PK11_ATTR_SENSITIVE : PK11_ATTR_INSENSITIVE),
+        CKF_ENCAPSULATE | CKF_DECAPSULATE, CKF_ENCAPSULATE | CKF_DECAPSULATE,
+        nullptr);
+  } else if (gen_keys) {
     ScopedSECItem ecParams = MakeEcKeyParams(ssl_grp_ec_curve25519);
     priv = SECKEY_CreateECPrivateKey(ecParams.get(), &pub, nullptr);
   } else {
@@ -289,7 +300,8 @@ void TlsConnectTestBase::GenerateEchConfig(
     pub = pubKey.get();
   }
   ASSERT_NE(nullptr, priv);
-  PRUint8 encoded[1024];
+  /* An MLKEM768-X25519 config is over 1200 bytes on its own. */
+  PRUint8 encoded[2048];
   unsigned int encoded_len = 0;
   SECStatus rv = SSL_EncodeEchConfigId(
       77, public_name.c_str(), max_name_len, kem_id, pub, cipher_suites.data(),

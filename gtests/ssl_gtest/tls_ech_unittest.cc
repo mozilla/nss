@@ -9,6 +9,7 @@
 
 #include "gtest_utils.h"
 #include "pk11pub.h"
+#include "pkcs11n.h"
 #include "tls_agent.h"
 #include "tls_connect.h"
 #include "util.h"
@@ -54,6 +55,21 @@ std::vector<HpkeSymmetricSuite> kBogusSuite = {
 static const std::vector<HpkeSymmetricSuite> kUnknownFirstSuite = {
     {static_cast<HpkeKdfId>(0xfefe), static_cast<HpkeAeadId>(0xfefe)},
     {HpkeKdfHkdfSha256, HpkeAeadAes128Gcm}};
+
+static SECOidTag HpkeKemCurveOid(HpkeKemId kem) {
+  switch (kem) {
+    case HpkeDhKemP256Sha256:
+      return SEC_OID_ANSIX962_EC_PRIME256V1;
+    case HpkeDhKemP384Sha384:
+      return SEC_OID_SECG_EC_SECP384R1;
+    case HpkeDhKemP521Sha512:
+      return SEC_OID_SECG_EC_SECP521R1;
+    case HpkeDhKemX25519Sha256:
+      return SEC_OID_CURVE25519;
+    default:
+      return SEC_OID_UNKNOWN;
+  }
+}
 
 class TlsConnectStreamTls13Ech : public TlsConnectTestBase {
  public:
@@ -183,26 +199,40 @@ class TlsConnectStreamTls13Ech : public TlsConnectTestBase {
                                       echconfig.len()));
   }
 
-  void UseKem(HpkeKemId kem, SECOidTag oid) {
-    SECOidData* oidData = SECOID_FindOIDByTag(oid);
-    ASSERT_TRUE(!!oidData);
-
-    ASSERT_LT(oidData->oid.len, 128U);  // one-byte DER length limit
-    std::vector<uint8_t> buf(2 + oidData->oid.len);
-    SECItem ecp = {siDEROID, buf.data(), static_cast<unsigned int>(buf.size())};
-    buf[0] = SEC_ASN1_OBJECT_ID;
-    buf[1] = static_cast<uint8_t>(oidData->oid.len);
-    PORT_Memcpy(&buf[2], oidData->oid.data, oidData->oid.len);
-
+  void UseKem(HpkeKemId kem) {
     ScopedPK11SlotInfo slot(PK11_GetInternalSlot());
     ASSERT_TRUE(!!slot);
 
     SECKEYPublicKey* pk_ptr = NULL;
-    SECKEYPrivateKey* sk_ptr =
-        PK11_GenerateKeyPair(slot.get(), CKM_EC_KEY_PAIR_GEN, &ecp, &pk_ptr,
-                             PR_FALSE, PR_TRUE, NULL);
+    SECKEYPrivateKey* sk_ptr = NULL;
+
+    if (kem == HpkeKemMlkem768X25519) {
+      CK_COMP_KEM_PARAMETER_SET_TYPE param_set = CKP_COMP_KEM_MLKEM768_X25519;
+      sk_ptr = PK11_GenerateKeyPairWithOpFlags(
+          slot.get(), CKM_COMP_KEM_KEY_PAIR_GEN, &param_set, &pk_ptr,
+          PK11_ATTR_SESSION | PK11_ATTR_PUBLIC |
+              (PK11_IsFIPS() ? PK11_ATTR_SENSITIVE : PK11_ATTR_INSENSITIVE),
+          CKF_ENCAPSULATE | CKF_DECAPSULATE, CKF_ENCAPSULATE | CKF_DECAPSULATE,
+          nullptr);
+    } else {
+      SECOidData* oidData = SECOID_FindOIDByTag(HpkeKemCurveOid(kem));
+      ASSERT_TRUE(!!oidData);
+
+      ASSERT_LT(oidData->oid.len, 128U);  // one-byte DER length limit
+      std::vector<uint8_t> buf(2 + oidData->oid.len);
+      SECItem ecp = {siDEROID, buf.data(),
+                     static_cast<unsigned int>(buf.size())};
+      buf[0] = SEC_ASN1_OBJECT_ID;
+      buf[1] = static_cast<uint8_t>(oidData->oid.len);
+      PORT_Memcpy(&buf[2], oidData->oid.data, oidData->oid.len);
+
+      sk_ptr = PK11_GenerateKeyPair(slot.get(), CKM_EC_KEY_PAIR_GEN, &ecp,
+                                    &pk_ptr, PR_FALSE, PR_TRUE, NULL);
+    }
     ScopedSECKEYPublicKey pub(pk_ptr);
     ScopedSECKEYPrivateKey priv(sk_ptr);
+    ASSERT_TRUE(!!pub);
+    ASSERT_TRUE(!!priv);
 
     SetMutualEchConfigs(pub, priv, kem);
   }
@@ -739,7 +769,17 @@ TEST_F(TlsConnectTest, RenegotiateClientECHGrease) {
 TEST_F(TlsConnectStreamTls13Ech, EchP256) {
   EnsureTlsSetup();
 
-  UseKem(HpkeDhKemP256Sha256, SEC_OID_ANSIX962_EC_PRIME256V1);
+  UseKem(HpkeDhKemP256Sha256);
+
+  client_->ExpectEch();
+  server_->ExpectEch();
+  Connect();
+}
+
+TEST_F(TlsConnectStreamTls13Ech, EchMlkem768X25519) {
+  EnsureTlsSetup();
+
+  UseKem(HpkeKemMlkem768X25519);
 
   client_->ExpectEch();
   server_->ExpectEch();
@@ -749,7 +789,7 @@ TEST_F(TlsConnectStreamTls13Ech, EchP256) {
 TEST_F(TlsConnectStreamTls13Ech, EchP384) {
   EnsureTlsSetup();
 
-  UseKem(HpkeDhKemP384Sha384, SEC_OID_SECG_EC_SECP384R1);
+  UseKem(HpkeDhKemP384Sha384);
 
   client_->ExpectEch();
   server_->ExpectEch();
@@ -1377,6 +1417,101 @@ TEST_F(TlsConnectStreamTls13, EchAcceptWithHrr) {
   EXPECT_EQ(1U, cb_called);
   CheckConnected();
   SendReceive();
+}
+
+// The encapsulated key is 1120 bytes rather than 32, so it has to survive
+// being carried in the HRR cookie with the rest of the ECH context. The server
+// is recreated between flights, so every bit of that state comes back out of
+// the cookie.
+TEST_F(TlsConnectStreamTls13, EchAcceptWithHrrMlkem768X25519) {
+  SKIP_ECH_HRR_IN_FIPS();
+  ScopedSECKEYPublicKey pub;
+  ScopedSECKEYPrivateKey priv;
+  DataBuffer echconfig;
+  ConfigureSelfEncrypt();
+  EnsureTlsSetup();
+  TlsConnectTestBase::GenerateEchConfig(HpkeKemMlkem768X25519, kDefaultSuites,
+                                        kPublicName, 100, echconfig, pub, priv);
+  ASSERT_EQ(SECSuccess,
+            SSL_SetServerEchConfigs(
+                server_->ssl_fd(), pub.get(), priv.get(), echconfig.data(),
+                static_cast<unsigned int>(echconfig.len())));
+  ASSERT_EQ(SECSuccess, SSL_SetClientEchConfigs(
+                            client_->ssl_fd(), echconfig.data(),
+                            static_cast<unsigned int>(echconfig.len())));
+  client_->ExpectEch();
+  server_->ExpectEch();
+
+  size_t cb_called = 0;
+  EXPECT_EQ(SECSuccess, SSL_HelloRetryRequestCallback(
+                            server_->ssl_fd(), RetryEchHello, &cb_called));
+
+  auto server_hrr_ech_xtn = MakeTlsFilter<TlsExtensionCapture>(
+      server_, ssl_tls13_encrypted_client_hello_xtn);
+  client_->StartConnect();
+  server_->StartConnect();
+  client_->Handshake();
+  server_->Handshake();
+  MakeNewServer();
+  ASSERT_EQ(SECSuccess,
+            SSL_SetServerEchConfigs(
+                server_->ssl_fd(), pub.get(), priv.get(), echconfig.data(),
+                static_cast<unsigned int>(echconfig.len())));
+  client_->ExpectEch();
+  server_->ExpectEch();
+  Handshake();
+  ASSERT_TRUE(server_hrr_ech_xtn->captured());
+  EXPECT_EQ(1U, cb_called);
+  CheckConnected();
+  SendReceive();
+}
+
+// A keypair that does not match the KEM in the config is rejected when the
+// configs are set, rather than once per connection inside PK11_HPKE_SetupR.
+TEST_F(TlsConnectStreamTls13Ech, EchServerKeyKemMismatch) {
+  ScopedSECKEYPublicKey pub;
+  ScopedSECKEYPrivateKey priv;
+  ScopedSECKEYPublicKey wrong_pub;
+  ScopedSECKEYPrivateKey wrong_priv;
+  DataBuffer echconfig;
+  DataBuffer unused;
+  EnsureTlsSetup();
+
+  // Config names MLKEM768-X25519 ...
+  TlsConnectTestBase::GenerateEchConfig(HpkeKemMlkem768X25519, kDefaultSuites,
+                                        kPublicName, 100, echconfig, pub, priv);
+  // ... but the keypair offered is X25519.
+  TlsConnectTestBase::GenerateEchConfig(HpkeDhKemX25519Sha256, kDefaultSuites,
+                                        kPublicName, 100, unused, wrong_pub,
+                                        wrong_priv);
+
+  EXPECT_EQ(SECFailure,
+            SSL_SetServerEchConfigs(
+                server_->ssl_fd(), wrong_pub.get(), wrong_priv.get(),
+                echconfig.data(), static_cast<unsigned int>(echconfig.len())));
+  EXPECT_EQ(SEC_ERROR_BAD_KEY, PORT_GetError());
+}
+
+TEST_F(TlsConnectStreamTls13Ech, EchServerPrivateKeyCurveMismatch) {
+  ScopedSECKEYPublicKey pub;
+  ScopedSECKEYPrivateKey priv;
+  DataBuffer echconfig;
+  EnsureTlsSetup();
+
+  TlsConnectTestBase::GenerateEchConfig(HpkeDhKemX25519Sha256, kDefaultSuites,
+                                        kPublicName, 100, echconfig, pub, priv);
+  ScopedSECItem p256_params = MakeEcKeyParams(ssl_grp_ec_secp256r1);
+  SECKEYPublicKey* p256_pub_raw = nullptr;
+  ScopedSECKEYPrivateKey p256_priv(
+      SECKEY_CreateECPrivateKey(p256_params.get(), &p256_pub_raw, nullptr));
+  ScopedSECKEYPublicKey p256_pub(p256_pub_raw);
+  ASSERT_TRUE(p256_priv);
+
+  EXPECT_EQ(SECFailure,
+            SSL_SetServerEchConfigs(
+                server_->ssl_fd(), pub.get(), p256_priv.get(), echconfig.data(),
+                static_cast<unsigned int>(echconfig.len())));
+  EXPECT_EQ(SEC_ERROR_BAD_KEY, PORT_GetError());
 }
 
 TEST_F(TlsConnectStreamTls13Ech, EchGreaseSize) {

@@ -2790,7 +2790,7 @@ tls13_SendHelloRetryRequest(sslSocket *ss,
 {
     SECStatus rv;
     unsigned int cookieLen;
-    PRUint8 cookie[1024];
+    PRUint8 cookie[TLS13_MAX_HRR_COOKIE_LEN];
     sslBuffer messageBuf = SSL_BUFFER_EMPTY;
 
     SSL_TRC(3, ("%d: TLS13[%d]: send hello retry request handshake",

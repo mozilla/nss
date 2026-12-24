@@ -442,7 +442,7 @@ SSLExp_EncodeEchConfigId(PRUint8 configId, const char *publicName, unsigned int 
     unsigned int savedOffset;
     unsigned int len;
     sslBuffer b = SSL_BUFFER_EMPTY;
-    PRUint8 tmpBuf[133]; // Large enough for an EC public key, currently up to P521.
+    PRUint8 *encBuf = NULL;
     unsigned int tmpLen;
 
     if (!publicName || !hpkeSuites || hpkeSuiteCount == 0 ||
@@ -494,14 +494,26 @@ SSLExp_EncodeEchConfigId(PRUint8 configId, const char *publicName, unsigned int 
         goto loser;
     }
 
-    rv = PK11_HPKE_Serialize(pubKey, tmpBuf, &tmpLen, sizeof(tmpBuf));
+    /* Ask for the length rather than bounding it here: a public key is 32
+     * bytes for X25519 but 1216 for MLKEM768-X25519, and more will follow. */
+    rv = PK11_HPKE_Serialize(pubKey, NULL, &tmpLen, 0);
     if (rv != SECSuccess) {
         goto loser;
     }
-    rv = sslBuffer_AppendVariable(&b, tmpBuf, tmpLen, 2);
+    encBuf = PORT_Alloc(tmpLen);
+    if (!encBuf) {
+        goto loser;
+    }
+    rv = PK11_HPKE_Serialize(pubKey, encBuf, &tmpLen, tmpLen);
     if (rv != SECSuccess) {
         goto loser;
     }
+    rv = sslBuffer_AppendVariable(&b, encBuf, tmpLen, 2);
+    if (rv != SECSuccess) {
+        goto loser;
+    }
+    PORT_Free(encBuf);
+    encBuf = NULL;
 
     rv = sslBuffer_AppendNumber(&b, hpkeSuiteCount * 4, 2);
     if (rv != SECSuccess) {
@@ -567,6 +579,7 @@ SSLExp_EncodeEchConfigId(PRUint8 configId, const char *publicName, unsigned int 
     return SECSuccess;
 
 loser:
+    PORT_Free(encBuf);
     sslBuffer_Clear(&b);
     return SECFailure;
 }
@@ -647,8 +660,27 @@ SSLExp_RemoveEchConfigs(PRFileDesc *fd)
     return SECSuccess;
 }
 
+/* Every config has to name a KEM that the supplied keys can be used with,
+ * otherwise the mismatch only shows up once a client connects. This can't
+ * check that the keys are a matching pair. */
+static SECStatus
+tls13_EchCheckKeyMatchesConfigs(const PRCList *configs,
+                                const SECKEYPublicKey *pubKey,
+                                const SECKEYPrivateKey *privKey)
+{
+    for (PRCList *cur = PR_NEXT_LINK(configs); cur != configs;
+         cur = PR_NEXT_LINK(cur)) {
+        sslEchConfig *cfg = (sslEchConfig *)cur;
+        if (PK11_HPKE_ValidateKeys(cfg->contents.kemId, pubKey, privKey) !=
+            SECSuccess) {
+            return SECFailure;
+        }
+    }
+    return SECSuccess;
+}
+
 /* Import one or more ECHConfigs for the given keypair. The AEAD/KDF
- * may differ , but only X25519 is supported for the KEM.*/
+ * may differ, but the keypair has to match the KEM named by the configs. */
 SECStatus
 SSLExp_SetServerEchConfigs(PRFileDesc *fd,
                            const SECKEYPublicKey *pubKey, const SECKEYPrivateKey *privKey,
@@ -687,6 +719,13 @@ SSLExp_SetServerEchConfigs(PRFileDesc *fd,
     }
     if (PR_CLIST_IS_EMPTY(&ss->echConfigs)) {
         PORT_SetError(SEC_ERROR_INVALID_ARGS);
+        goto loser;
+    }
+
+    /* Catch a keypair that does not match the config here, rather than
+     * leaving it to fail per-connection inside PK11_HPKE_SetupR. */
+    rv = tls13_EchCheckKeyMatchesConfigs(&ss->echConfigs, pubKey, privKey);
+    if (rv != SECSuccess) {
         goto loser;
     }
 
@@ -2168,9 +2207,14 @@ tls13_MaybeGreaseEch(sslSocket *ss, const sslBuffer *preamble, sslBuffer *buf)
     SECItem *rawData;
     CK_HKDF_PARAMS params;
     SECItem paramsi;
-    /* 1B aead determinant (don't send), 1B config_id, 32B enc, payload */
     PR_ASSERT(!ss->sec.isServer);
-    const int kNonPayloadLen = 34;
+    /* GREASE mimics a real ECH extension, so enc has to be a plausible
+     * length. Keep greasing an X25519-shaped one: a client that also supports
+     * a PQ KEM still legitimately encounters X25519 configs, and greasing a
+     * 1216-byte key would be conspicuous rather than less so. */
+    const unsigned int kGreaseEncLen = 32; /* HpkeDhKemX25519Sha256 Npk */
+    /* 1B aead determinant (not sent), 1B config_id, then enc. */
+    const unsigned int kNonPayloadLen = 2 + kGreaseEncLen;
 
     /* |ss->ssl3.hs.greaseEchBuf| is protected by the SSL3 handshake lock. */
     PORT_Assert(ss->opt.noLocks || ssl_HaveSSL3HandshakeLock(ss));
@@ -2280,8 +2324,8 @@ tls13_MaybeGreaseEch(sslSocket *ss, const sslBuffer *preamble, sslBuffer *buf)
         goto loser;
     }
 
-    /* enc len is fixed 32B for X25519. */
-    rv = sslBuffer_AppendVariable(&greaseBuf, &rawData->data[2], 32, 2);
+    rv = sslBuffer_AppendVariable(&greaseBuf, &rawData->data[2], kGreaseEncLen,
+                                  2);
     if (rv != SECSuccess) {
         goto loser;
     }

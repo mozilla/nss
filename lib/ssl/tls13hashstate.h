@@ -13,6 +13,13 @@
 #include "sslt.h"
 #include "sslimpl.h"
 
+/* Enough for a CookieInner and for the self-encrypted form of one. The
+ * dominant term is the serialized ECH HPKE context, which carries enc: 32
+ * bytes for X25519 but 1120 for MLKEM768-X25519. An application token shares
+ * this space, so a very large one can still be rejected; that was true before
+ * these larger KEMs as well. */
+#define TLS13_MAX_HRR_COOKIE_LEN 2048
+
 SECStatus tls13_MakeHrrCookie(sslSocket *ss, const sslNamedGroupDef *selectedGroup,
                               const PRUint8 *appToken, unsigned int appTokenLen,
                               PRUint8 *buf, unsigned int *len, unsigned int maxlen);
