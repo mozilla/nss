@@ -70,6 +70,12 @@ CK_ML_KEM_PARAMETER_SET_TYPE seckey_GetMLKEMPkcs11ParamsByKyberParams(KyberParam
 /* map ML-KEM PKCS #11 param set to a KyberParam */
 KyberParams seckey_GetKyberParamsByPkcs11ParamSet(CK_ML_KEM_PARAMETER_SET_TYPE paramSet);
 
+/* map a hybrid KEM PKCS #11 parameter set to a CompKemParams */
+CompKemParams seckey_GetCompKemParamsByPkcs11ParamSet(CK_COMP_KEM_PARAMETER_SET_TYPE paramSet);
+
+/* map CompKemParams to a hybrid KEM PKCS #11 parameter set */
+CK_COMP_KEM_PARAMETER_SET_TYPE seckey_GetPkcs11ParamSetByCompKemParams(CompKemParams params);
+
 SEC_END_PROTOS
 
 #endif /* _KEYHI_H_ */

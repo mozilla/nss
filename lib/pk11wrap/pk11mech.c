@@ -373,6 +373,9 @@ PK11_GetKeyType(CK_MECHANISM_TYPE type, unsigned long len)
         case CKM_ML_DSA_KEY_PAIR_GEN:
         case CKM_ML_DSA:
             return CKK_ML_DSA;
+        case CKM_COMP_KEM_KEY_PAIR_GEN:
+        case CKM_COMP_KEM:
+            return CKK_COMP_KEM;
         default:
             return pk11_default.keyType;
     }
@@ -1924,6 +1927,8 @@ pk11_mapKemKeyType(KeyType keyType)
     switch (keyType) {
         case kyberKey:
             return CKM_ML_KEM;
+        case compKemKey:
+            return CKM_COMP_KEM;
         default:
             break;
     }

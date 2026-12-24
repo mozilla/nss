@@ -4,6 +4,7 @@
 #ifndef _KEYTHI_H_
 #define _KEYTHI_H_ 1
 
+#include "compkem.h"
 #include "eccutil.h"
 #include "kyber.h"
 #include "ml_dsat.h"
@@ -39,7 +40,8 @@ typedef enum {
     kyberKey = 9,
     edKey = 10,
     ecMontKey = 11,
-    mldsaKey = 12
+    mldsaKey = 12,
+    compKemKey = 13
 } KeyType;
 
 /*
@@ -191,6 +193,19 @@ struct SECKEYKyberPublicKeyStr {
 typedef struct SECKEYKyberPublicKeyStr SECKEYKyberPublicKey;
 
 /*
+** PQ/T hybrid KEM Public Key structure
+**
+** One key type covers the whole family of hybrid KEMs; params selects the
+** variant. The public value is the two component encapsulation keys
+** concatenated, post-quantum part first.
+*/
+struct SECKEYCompKemPublicKeyStr {
+    CompKemParams params;
+    SECItem publicValue;
+};
+typedef struct SECKEYCompKemPublicKeyStr SECKEYCompKemPublicKey;
+
+/*
 ** ML-DSA Public Key structure
 */
 struct SECKEYMLDSAPublicKeyStr {
@@ -216,6 +231,7 @@ struct SECKEYPublicKeyStr {
         SECKEYECPublicKey ec;
         SECKEYKyberPublicKey kyber;
         SECKEYMLDSAPublicKey mldsa;
+        SECKEYCompKemPublicKey compKem;
     } u;
 };
 typedef struct SECKEYPublicKeyStr SECKEYPublicKey;

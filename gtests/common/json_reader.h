@@ -74,9 +74,11 @@ class JsonReader {
 // passes off the content of each "testGroups" member to `group_handler`.
 // That function processes any attributes in that structure, calls
 // `WycheproofReadTests` to load individual cases and runs those tests.
+// `dir` names the directory under gtests/common/wycheproof that holds the file.
 void WycheproofHeader(const std::string& name, const std::string& algorithm,
                       const std::string& schema,
-                      std::function<void(JsonReader& r)> group_handler);
+                      std::function<void(JsonReader& r)> group_handler,
+                      const std::string& dir = "source_vectors");
 
 template <typename T>
 struct id {

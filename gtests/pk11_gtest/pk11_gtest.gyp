@@ -35,6 +35,7 @@
         'pk11_hkdf_unittest.cc',
         'pk11_hmac_unittest.cc',
         'pk11_hpke_unittest.cc',
+        'pk11_compkem_unittest.cc',
         'pk11_ike_unittest.cc',
         'pk11_import_unittest.cc',
         'pk11_kbkdf.cc',

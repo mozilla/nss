@@ -55,6 +55,9 @@ PK11_GetPublicValueFromPublicKey(const SECKEYPublicKey *pubKey)
         case mldsaKey:
             pubKeyIndex = &pubKey->u.mldsa.publicValue;
             break;
+        case compKemKey:
+            pubKeyIndex = &pubKey->u.compKem.publicValue;
+            break;
         /* explicitly put unsupported keys here. The
          * compiler will  tell you when you need to
          * add switch statements */
@@ -98,6 +101,9 @@ pk11_getKeyTypeFromPKCS11KeyType(CK_KEY_TYPE pk11KeyType)
         case CKK_ML_DSA:
             keyType = mldsaKey;
             break;
+        case CKK_COMP_KEM:
+            keyType = compKemKey;
+            break;
         default:
             PORT_SetError(SEC_ERROR_BAD_KEY);
             break;
@@ -135,6 +141,9 @@ pk11_getPKCS11KeyTypeFromKeyType(KeyType keyType)
             break;
         case mldsaKey:
             pk11KeyType = CKK_ML_DSA;
+            break;
+        case compKemKey:
+            pk11KeyType = CKK_COMP_KEM;
             break;
         /* explicitly put unsupported keys here. The
          * compiler will  tell you when you need to
@@ -188,6 +197,7 @@ PK11_ImportPublicKey(PK11SlotInfo *slot, SECKEYPublicKey *pubKey,
     unsigned int templateCount = 0;
     SECStatus rv;
     CK_ML_DSA_PARAMETER_SET_TYPE paramSet;
+    CK_COMP_KEM_PARAMETER_SET_TYPE compKemParamSet;
 
     /* if we already have an object in the desired slot, use it */
     if (!isToken && pubKey->pkcs11Slot == slot) {
@@ -380,6 +390,24 @@ PK11_ImportPublicKey(PK11SlotInfo *slot, SECKEYPublicKey *pubKey,
                 attrs++;
                 PK11_SETATTRS(attrs, CKA_VALUE, pubKey->u.mldsa.publicValue.data,
                               pubKey->u.mldsa.publicValue.len);
+                attrs++;
+                break;
+            case compKemKey:
+                keyType = CKK_COMP_KEM;
+                PK11_SETATTRS(attrs, CKA_ENCAPSULATE, &cktrue, sizeof(CK_BBOOL));
+                attrs++;
+                compKemParamSet = seckey_GetPkcs11ParamSetByCompKemParams(
+                    pubKey->u.compKem.params);
+                if (compKemParamSet == CKP_INVALID_ID) {
+                    PORT_SetError(SEC_ERROR_BAD_KEY);
+                    return CK_INVALID_HANDLE;
+                }
+                PK11_SETATTRS(attrs, CKA_PARAMETER_SET, &compKemParamSet,
+                              sizeof(compKemParamSet));
+                attrs++;
+                PK11_SETATTRS(attrs, CKA_VALUE,
+                              pubKey->u.compKem.publicValue.data,
+                              pubKey->u.compKem.publicValue.len);
                 attrs++;
                 break;
             default:
@@ -1010,6 +1038,39 @@ PK11_ExtractPublicKey(PK11SlotInfo *slot, KeyType keyType, CK_OBJECT_HANDLE id)
             }
             crv = pk11_Attr2SecItem(arena, value, &pubKey->u.kyber.publicValue);
             break;
+        case compKemKey:
+            value = attrs;
+            PK11_SETATTRS(attrs, CKA_VALUE, NULL, 0);
+            attrs++;
+            kemParams = attrs;
+            PK11_SETATTRS(attrs, CKA_PARAMETER_SET, NULL, 0);
+            attrs++;
+            templateCount = (unsigned int)(attrs - template);
+            PR_ASSERT(templateCount <= sizeof(template) / sizeof(CK_ATTRIBUTE));
+
+            crv = PK11_GetAttributes(arena, slot, id, template, (int)templateCount);
+            if (crv != CKR_OK) {
+                break;
+            }
+            if ((keyClass != CKO_PUBLIC_KEY) ||
+                (pk11KeyType != CKK_COMP_KEM)) {
+                crv = CKR_OBJECT_HANDLE_INVALID;
+                break;
+            }
+            if (kemParams->ulValueLen !=
+                sizeof(CK_COMP_KEM_PARAMETER_SET_TYPE)) {
+                crv = CKR_OBJECT_HANDLE_INVALID;
+                break;
+            }
+            pubKey->u.compKem.params = seckey_GetCompKemParamsByPkcs11ParamSet(
+                *(CK_COMP_KEM_PARAMETER_SET_TYPE *)kemParams->pValue);
+            if (pubKey->u.compKem.params == params_comp_kem_invalid) {
+                crv = CKR_OBJECT_HANDLE_INVALID;
+                break;
+            }
+            crv = pk11_Attr2SecItem(arena, value,
+                                    &pubKey->u.compKem.publicValue);
+            break;
         case fortezzaKey:
         case nullKey:
         default:
@@ -1284,6 +1345,28 @@ pk11_loadPrivKeyWithFlags(PK11SlotInfo *slot, SECKEYPrivateKey *privKey,
             ap++;
             count++;
             break;
+        case compKemKey: {
+            SECItem seed = { siBuffer, NULL, 0 };
+
+            ap->type = CKA_PARAMETER_SET;
+            ap++;
+            count++;
+            /* Keys that were imported by value have no seed. */
+            if (PK11_ReadAttribute(privKey->pkcs11Slot, privKey->pkcs11ID,
+                                   CKA_SEED, NULL, &seed) == SECSuccess) {
+                SECITEM_ZfreeItem(&seed, PR_FALSE);
+                ap->type = CKA_SEED;
+                ap++;
+                count++;
+            }
+            ap->type = CKA_VALUE;
+            ap++;
+            count++;
+            ap->type = CKA_DECAPSULATE;
+            ap++;
+            count++;
+            break;
+        }
         case ecKey:
         case edKey:
         case ecMontKey:
@@ -1505,6 +1588,7 @@ PK11_GenerateKeyPairWithOpFlags(PK11SlotInfo *slot, CK_MECHANISM_TYPE type,
     SECKEYPQGParams *dsaParams;
     SECKEYDHParams *dhParams;
     CK_NSS_KEM_PARAMETER_SET_TYPE *kemParams;
+    CK_COMP_KEM_PARAMETER_SET_TYPE *compKemParams;
     CK_ML_DSA_PARAMETER_SET_TYPE *mldsaParams;
     CK_MECHANISM mechanism;
     CK_MECHANISM test_mech;
@@ -1758,6 +1842,17 @@ PK11_GenerateKeyPairWithOpFlags(PK11SlotInfo *slot, CK_MECHANISM_TYPE type,
             pubTemplateSize = PR_ARRAY_SIZE(mlDsaPubTemplate);
             keyType = mldsaKey;
             test_mech.mechanism = CKM_ML_DSA;
+            break;
+        case CKM_COMP_KEM_KEY_PAIR_GEN:
+            compKemParams = (CK_COMP_KEM_PARAMETER_SET_TYPE *)param;
+            attrs = kyberPubTemplate;
+            PK11_SETATTRS(attrs, CKA_PARAMETER_SET, compKemParams,
+                          sizeof(CK_COMP_KEM_PARAMETER_SET_TYPE));
+            attrs++;
+            pubTemplate = kyberPubTemplate;
+            pubTemplateSize = PR_ARRAY_SIZE(kyberPubTemplate);
+            keyType = compKemKey;
+            test_mech.mechanism = CKM_COMP_KEM;
             break;
         default:
             PORT_SetError(SEC_ERROR_BAD_KEY);

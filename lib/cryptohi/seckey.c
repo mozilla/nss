@@ -144,7 +144,7 @@ prepare_dh_pub_key_for_asn1(SECKEYPublicKey *pubk)
 
 static const char *const keyTypeName[] = {
     "null", "rsa", "dsa", "fortezza", "dh", "kea", "ec", "rsaPss", "rsaOaep",
-    "mlkem", "ed", "ecMont", "mldsa"
+    "mlkem", "ed", "ecMont", "mldsa", "compKem"
 };
 static size_t keyTypeNameMax = PR_ARRAY_SIZE(keyTypeName);
 
@@ -748,6 +748,40 @@ seckey_GetKyberParamsByPkcs11ParamSet(CK_ML_KEM_PARAMETER_SET_TYPE paramSet)
             return params_ml_kem1024;
         default:
             return params_kyber_invalid;
+    }
+}
+
+CompKemParams
+seckey_GetCompKemParamsByPkcs11ParamSet(CK_COMP_KEM_PARAMETER_SET_TYPE paramSet)
+{
+    switch (paramSet) {
+        case CKP_COMP_KEM_MLKEM768_X25519:
+            return params_comp_kem_mlkem768_x25519;
+        default:
+            return params_comp_kem_invalid;
+    }
+}
+
+CK_COMP_KEM_PARAMETER_SET_TYPE
+seckey_GetPkcs11ParamSetByCompKemParams(CompKemParams params)
+{
+    switch (params) {
+        case params_comp_kem_mlkem768_x25519:
+            return CKP_COMP_KEM_MLKEM768_X25519;
+        default:
+            return CKP_INVALID_ID;
+    }
+}
+
+static unsigned int
+seckey_CompKemParamsToLen(CompKemParams params, SECKEYSizeType type)
+{
+    switch (params) {
+        case params_comp_kem_mlkem768_x25519:
+            return type == SECKEYPubKeyType ? MLKEM768X25519_PUBLIC_KEY_BYTES
+                                            : MLKEM768X25519_PRIVATE_KEY_BYTES;
+        default:
+            return 0;
     }
 }
 
@@ -1448,6 +1482,11 @@ SECKEY_PublicKeyStrengthInBits(const SECKEYPublicKey *pubk)
                                               SECKEYPubKeyType) *
                       8;
             break;
+        case compKemKey:
+            bitSize = seckey_CompKemParamsToLen(pubk->u.compKem.params,
+                                                SECKEYPubKeyType) *
+                      8;
+            break;
         default:
             PORT_SetError(SEC_ERROR_INVALID_KEY);
             break;
@@ -1463,6 +1502,7 @@ SECKEY_PrivateKeyStrengthInBits(const SECKEYPrivateKey *privk)
     SECStatus rv;
     SECOidTag paramSetOid;
     KyberParams kyberParams;
+    CompKemParams compKemParams;
 
     if (!privk) {
         PORT_SetError(SEC_ERROR_INVALID_KEY);
@@ -1530,6 +1570,14 @@ SECKEY_PrivateKeyStrengthInBits(const SECKEYPrivateKey *privk)
             }
             return seckey_KyberParamsToLen(kyberParams, SECKEYPrivKeyType) * 8;
             break;
+        case compKemKey:
+            compKemParams = seckey_GetCompKemParamsByPkcs11ParamSet(
+                PK11_ReadULongAttribute(privk->pkcs11Slot, privk->pkcs11ID,
+                                        CKA_PARAMETER_SET));
+            if (compKemParams == params_comp_kem_invalid) {
+                break;
+            }
+            return seckey_CompKemParamsToLen(compKemParams, SECKEYPrivKeyType) * 8;
         default:
             break;
     }
@@ -1718,6 +1766,11 @@ SECKEY_CopyPublicKey(const SECKEYPublicKey *pubk)
             rv = SECITEM_CopyItem(arena, &copyk->u.kyber.publicValue,
                                   &pubk->u.kyber.publicValue);
             break;
+        case compKemKey:
+            copyk->u.compKem.params = pubk->u.compKem.params;
+            rv = SECITEM_CopyItem(arena, &copyk->u.compKem.publicValue,
+                                  &pubk->u.compKem.publicValue);
+            break;
         case nullKey:
             return copyk;
         default:
@@ -1763,8 +1816,9 @@ SECKEY_EnforceKeySize(KeyType keyType, unsigned keyLength, SECErrorCodes error)
         case edKey:
         case mldsaKey:
         case kyberKey:
-            return SECSuccess; /* mldsa, ed, and mlkem handles key size policy
-                                * by having separate controls on
+        case compKemKey:
+            return SECSuccess; /* mldsa, ed, mlkem and the hybrid KEMs handle
+                                * key size policy by having separate controls on
                                 * key params */
         case nullKey:
         default:
@@ -1981,6 +2035,29 @@ SECKEY_ConvertToPublicKey(SECKEYPrivateKey *privk)
                 break;
             }
             return pubk;
+        case compKemKey: {
+            CK_ULONG paramSet;
+            pubKeyHandle = seckey_FindPublicKeyHandle(privk, pubk);
+            if (pubKeyHandle == CK_INVALID_HANDLE) {
+                break;
+            }
+            paramSet = PK11_ReadULongAttribute(privk->pkcs11Slot,
+                                               privk->pkcs11ID,
+                                               CKA_PARAMETER_SET);
+            pubk->u.compKem.params =
+                seckey_GetCompKemParamsByPkcs11ParamSet(paramSet);
+            if (pubk->u.compKem.params == params_comp_kem_invalid) {
+                PORT_SetError(SEC_ERROR_INVALID_KEY);
+                break;
+            }
+            rv = PK11_ReadAttribute(privk->pkcs11Slot, pubKeyHandle,
+                                    CKA_VALUE, arena,
+                                    &pubk->u.compKem.publicValue);
+            if (rv != SECSuccess) {
+                break;
+            }
+            return pubk;
+        }
         case kyberKey:
             pubKeyHandle = seckey_FindPublicKeyHandle(privk, pubk);
             if (pubKeyHandle == CK_INVALID_HANDLE) {

@@ -194,6 +194,8 @@ PK11_IsUserCert(PK11SlotInfo *slot, CERTCertificate *cert,
                               pubKey->u.kyber.publicValue.data,
                               pubKey->u.kyber.publicValue.len);
                 break;
+            case compKemKey:
+            /* no SPKI encoding, so these never appear in a certificate */
             case keaKey:
             case fortezzaKey:
             case nullKey:

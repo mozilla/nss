@@ -546,6 +546,29 @@ struct HpkeVector {
 };
 
 class TestVectors : public HpkeTest, public ::testing::Test {
+  /* The hybrid KEMs have no PKCS #8 form, so their decapsulation key is
+   * imported straight from the seed via a PKCS #11 template. */
+  static SECKEYPrivateKey* ImportCompKemPrivateKey(
+      const ScopedPK11SlotInfo& slot, const std::vector<uint8_t>& seed) {
+    CK_OBJECT_CLASS cls = CKO_PRIVATE_KEY;
+    CK_KEY_TYPE key_type = CKK_COMP_KEM;
+    CK_COMP_KEM_PARAMETER_SET_TYPE param_set = CKP_COMP_KEM_MLKEM768_X25519;
+    CK_BBOOL ck_true = CK_TRUE;
+    CK_BBOOL ck_false = CK_FALSE;
+    CK_ATTRIBUTE templ[] = {
+        {CKA_CLASS, &cls, sizeof(cls)},
+        {CKA_KEY_TYPE, &key_type, sizeof(key_type)},
+        {CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
+        {CKA_TOKEN, &ck_false, sizeof(ck_false)},
+        {CKA_PRIVATE, &ck_false, sizeof(ck_false)},
+        {CKA_SENSITIVE, &ck_false, sizeof(ck_false)},
+        {CKA_DECAPSULATE, &ck_true, sizeof(ck_true)},
+        {CKA_SEED, toUcharPtr(seed.data()), static_cast<CK_ULONG>(seed.size())},
+    };
+    return PK11_CreatePrivateKeyFromTemplate(slot.get(), templ,
+                                             PR_ARRAY_SIZE(templ), nullptr);
+  }
+
   struct Endpoint {
     bool init(const HpkeVector& vec, const std::vector<uint8_t>& sk_data) {
       ScopedPK11SlotInfo slot(PK11_GetInternalSlot());

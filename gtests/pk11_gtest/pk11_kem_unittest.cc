@@ -8,6 +8,7 @@
 #include "gtest/gtest.h"
 #include "nss_scoped_ptrs.h"
 
+#include "compkem.h"
 #include "keyhi.h"
 #include "kyber.h"
 #include "pk11_keygen.h"
@@ -50,6 +51,9 @@ static const KemTestParams kKemTestParams[] = {
      MLKEM1024_PUBLIC_KEY_BYTES * 8, MLKEM1024_PRIVATE_KEY_BYTES * 8},
     {CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_KEM, CKP_ML_KEM_512, "MlKem512",
      MLKEM512_PUBLIC_KEY_BYTES * 8, MLKEM512_PRIVATE_KEY_BYTES * 8},
+    {CKM_COMP_KEM_KEY_PAIR_GEN, CKM_COMP_KEM, CKP_COMP_KEM_MLKEM768_X25519,
+     "MlKem768X25519", MLKEM768X25519_PUBLIC_KEY_BYTES * 8,
+     MLKEM768X25519_PRIVATE_KEY_BYTES * 8},
 };
 
 class Pkcs11KEMTest : public ::testing::Test,
@@ -109,13 +113,28 @@ class Pkcs11KEMTest : public ::testing::Test,
   CK_MECHANISM_TYPE keyGenMech() { return GetParam().keyGenMech; }
   CK_MECHANISM_TYPE encapsMech() { return GetParam().encapsMech; }
   CK_NSS_KEM_PARAMETER_SET_TYPE paramSet() { return GetParam().paramSet; }
+
+  void GenerateKey(ScopedSECKEYPrivateKey* priv, ScopedSECKEYPublicKey* pub) {
+    CK_ULONG params = paramSet();
+    ScopedPK11SlotInfo slot(PK11_GetBestSlot(keyGenMech(), nullptr));
+    ASSERT_NE(nullptr, slot);
+    SECKEYPublicKey* pubRaw = nullptr;
+    priv->reset(PK11_GenerateKeyPairWithOpFlags(
+        slot.get(), keyGenMech(), &params, &pubRaw,
+        PK11_ATTR_SESSION | PK11_ATTR_PUBLIC |
+            (PK11_IsFIPS() ? PK11_ATTR_SENSITIVE : PK11_ATTR_INSENSITIVE),
+        CKF_ENCAPSULATE | CKF_DECAPSULATE, CKF_ENCAPSULATE | CKF_DECAPSULATE,
+        nullptr));
+    pub->reset(pubRaw);
+    ASSERT_NE(nullptr, *priv) << PORT_ErrorToName(PORT_GetError());
+    ASSERT_NE(nullptr, *pub);
+  }
 };
 
 TEST_P(Pkcs11KEMTest, KemConsistencyTest) {
-  Pkcs11KeyPairGenerator generator(keyGenMech(), paramSet());
   ScopedSECKEYPrivateKey priv;
   ScopedSECKEYPublicKey pub;
-  generator.GenerateKey(&priv, &pub, false);
+  GenerateKey(&priv, &pub);
 
   ASSERT_NE(nullptr, pub);
   ASSERT_NE(nullptr, priv);
@@ -165,10 +184,9 @@ TEST_P(Pkcs11KEMTest, KemConsistencyTest) {
 // object class does not match what is expected (CKO_PUBLIC_KEY and
 // CKO_PRIVATE_KEY respectively) with CKR_KEY_TYPE_INCONSISTENT.
 TEST_P(Pkcs11KEMTest, KemWrongObjectTypeTest) {
-  Pkcs11KeyPairGenerator generator(keyGenMech(), paramSet());
   ScopedSECKEYPrivateKey priv;
   ScopedSECKEYPublicKey pub;
-  generator.GenerateKey(&priv, &pub, false);
+  GenerateKey(&priv, &pub);
   ASSERT_NE(nullptr, priv);
   ASSERT_NE(nullptr, pub);
 
@@ -197,11 +215,38 @@ TEST_P(Pkcs11KEMTest, KemWrongObjectTypeTest) {
   EXPECT_EQ(CKR_KEY_TYPE_INCONSISTENT, crv);
 }
 
-TEST_P(Pkcs11KEMTest, KemRejectsWrongCiphertextLength) {
-  Pkcs11KeyPairGenerator generator(keyGenMech(), paramSet());
+// A key of the right class is still rejected when the mechanism is for a
+// different kind of KEM.
+TEST_P(Pkcs11KEMTest, KemWrongKeyTypeTest) {
   ScopedSECKEYPrivateKey priv;
   ScopedSECKEYPublicKey pub;
-  generator.GenerateKey(&priv, &pub, false);
+  GenerateKey(&priv, &pub);
+
+  PK11SlotInfo* slot = priv->pkcs11Slot;
+  ASSERT_NE(nullptr, slot);
+
+  CK_MECHANISM mech = {encapsMech() == CKM_COMP_KEM ? CKM_ML_KEM : CKM_COMP_KEM,
+                       nullptr, 0};
+  CK_OBJECT_HANDLE outKey = CK_INVALID_HANDLE;
+
+  CK_ULONG ciphertextLen = 0;
+  CK_RV crv = PK11_GETTAB(slot)->C_EncapsulateKey(
+      slot->session, &mech, pub->pkcs11ID, nullptr, 0, nullptr, &ciphertextLen,
+      &outKey);
+  EXPECT_EQ(CKR_KEY_TYPE_INCONSISTENT, crv);
+
+  CK_BYTE dummyCiphertext[1] = {0};
+  CK_ATTRIBUTE dummyTemplate[1] = {};
+  crv = PK11_GETTAB(slot)->C_DecapsulateKey(
+      slot->session, &mech, priv->pkcs11ID, dummyTemplate, 0, dummyCiphertext,
+      sizeof(dummyCiphertext), &outKey);
+  EXPECT_EQ(CKR_KEY_TYPE_INCONSISTENT, crv);
+}
+
+TEST_P(Pkcs11KEMTest, KemRejectsWrongCiphertextLength) {
+  ScopedSECKEYPrivateKey priv;
+  ScopedSECKEYPublicKey pub;
+  GenerateKey(&priv, &pub);
   ASSERT_NE(nullptr, priv);
   ASSERT_NE(nullptr, pub);
 
@@ -240,10 +285,9 @@ TEST_P(Pkcs11KEMTest, KemRejectsWrongCiphertextLength) {
 // there the long way, via CKA_PARAMETER_SET -> OID -> KyberParams, so it also
 // covers the parameter set lookups either side of that.
 TEST_P(Pkcs11KEMTest, KeyStrengthInBits) {
-  Pkcs11KeyPairGenerator generator(keyGenMech(), paramSet());
   ScopedSECKEYPrivateKey priv;
   ScopedSECKEYPublicKey pub;
-  generator.GenerateKey(&priv, &pub, false);
+  GenerateKey(&priv, &pub);
   ASSERT_NE(nullptr, priv);
   ASSERT_NE(nullptr, pub);
 

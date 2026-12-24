@@ -234,12 +234,13 @@ extern std::string g_source_dir;
 
 void WycheproofHeader(const std::string& name, const std::string& algorithm,
                       const std::string& schema,
-                      std::function<void(JsonReader& r)> group_handler) {
+                      std::function<void(JsonReader& r)> group_handler,
+                      const std::string& dir) {
   std::string basename = name + "_test.json";
-  std::string dir = ::g_source_dir + "/../common/wycheproof/source_vectors/";
+  std::string path = ::g_source_dir + "/../common/wycheproof/" + dir + "/";
   std::cout << "Reading tests from: " << basename << std::endl;
 
-  JsonReader r(dir + basename);
+  JsonReader r(path + basename);
   while (r.NextItem()) {
     std::string n = r.ReadLabel();
     if (n == "") {

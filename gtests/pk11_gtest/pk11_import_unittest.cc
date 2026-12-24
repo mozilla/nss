@@ -104,6 +104,7 @@ class Pk11KeyImportTestBase : public ::testing::Test {
       case kyberKey:
         return pub_key->u.kyber.publicValue;
       case mldsaKey:    /* add import tests when pkcs #8 support is added */
+      case compKemKey:  /* no pkcs #8 encoding defined */
       case fortezzaKey: /* depricated */
       case nullKey:
         /* didn't use default here so we can catch new key types at compile time
